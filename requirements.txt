@@ -1,0 +1,22 @@
+# Core Inference & Deep Learning (Free Google Colab Compatible)
+torch>=2.2.0
+transformers>=4.45.0
+accelerate>=0.34.0
+safetensors>=0.4.5
+huggingface-hub>=0.25.0,<2
+
+# Quantization & Formats (Optional / Colab T4 GPU)
+bitsandbytes>=0.43.0
+onnx>=1.16.0
+onnxscript>=0.1.0
+onnxruntime>=1.19.0
+
+# Visualization & Analysis
+numpy>=1.26.0
+pandas>=2.2.0,<2.4
+matplotlib>=3.8.0
+seaborn>=0.13.0
+plotly>=5.22.0
+psutil>=5.9.0
+tqdm>=4.66.0
+nbformat>=5.10.0
