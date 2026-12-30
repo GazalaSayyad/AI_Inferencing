@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>03. Formats, PTQ & Marlin Kernels — AI Inferencing Docs</title>
+  <title>03. Formats, PTQ &amp; Marlin Kernels — AI Inferencing Docs</title>
   <link rel="stylesheet" href="../styles.css" />
   <link rel="stylesheet" href="../mkdocs.css" />
 </head>
@@ -32,40 +32,104 @@
           <span class="pill green">Google Dev Formats Guide • RitOnchain Part 3 (PTQ &amp; Marlin)</span>
         </div>
         <h1>03. Model Formats, Quantization &amp; Marlin Kernels</h1>
-        <p><strong>Reference Basis:</strong> Structured from Google Cloud &amp; NVIDIA's <em>Choosing the Right Format for Your AI Model</em> and RitOnchain's <em>Part 3: Quantization &amp; Fused Kernels</em>, implemented in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/03_model_formats_and_quantization.ipynb" target="_blank" rel="noopener">03_model_formats_and_quantization.ipynb</a>.</p>
+        <p>
+          <strong>Reference Basis:</strong> Structured from Google Cloud &amp; NVIDIA's
+          <a href="https://developers.googleblog.com/en/choosing-the-right-format-for-your-ai-model/" target="_blank" rel="noopener"><em>Choosing the Right Format for Your AI Model</em></a>
+          and <a href="https://github.com/RitOnchain/llm-inference-engineering" target="_blank" rel="noopener">RitOnchain's <em>Part 3: Quantization &amp; Fused Kernels</em></a>,
+          implemented in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/03_model_formats_and_quantization.ipynb" target="_blank" rel="noopener">03_model_formats_and_quantization.ipynb</a>.
+        </p>
 
         <h2>1. AI Inference Format Decision Matrix</h2>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Format</th><th>Internal Layout</th><th>Security</th><th>Target &amp; Why Choose It</th></tr></thead>
             <tbody>
-              <tr><td><strong>PyTorch <code>.bin</code></strong></td><td>Python <code>pickle</code> bytecode + raw zip</td><td><strong>Unsafe</strong> (RCE via <code>__reduce__</code>)</td><td>Legacy checkpoints only; avoid untrusted weights</td></tr>
+              <tr><td><strong>PyTorch <code>.bin</code></strong></td><td>Python <code>pickle</code> bytecode + raw zip</td><td><strong>Unsafe</strong> (RCE via <code>__reduce__</code>)</td><td>Legacy checkpoints only; never load untrusted weights</td></tr>
               <tr><td><strong>Safetensors</strong></td><td>8-byte <code>uint64</code> len + UTF-8 JSON header + raw buffers</td><td><strong>Safe</strong> (data-only)</td><td>Default for Hugging Face, PyTorch &amp; vLLM; zero-copy <code>mmap</code> lazy loading</td></tr>
               <tr><td><strong>ONNX</strong></td><td>Protobuf static computation graph IR</td><td>Safe</td><td>Cross-platform C++/Rust/Edge/CPU via ONNX Runtime</td></tr>
-              <tr><td><strong>GGUF</strong></td><td>Single-file metadata + tensor blocks (K-quants)</td><td>Safe</td><td>Local CPU / Apple Silicon / hybrid GPU via <code>llama.cpp</code> (<code>Q4_K_M</code>)</td></tr>
+              <tr><td><strong>GGUF</strong></td><td>Single-file metadata + quantized tensor blocks (K-quants)</td><td>Safe</td><td>Local CPU / Apple Silicon / hybrid GPU via <code>llama.cpp</code> (<code>Q4_K_M</code>)</td></tr>
               <tr><td><strong>TensorRT-LLM</strong></td><td>AOT hardware-compiled fused CUDA plugins</td><td>Safe</td><td>Peak throughput on fixed NVIDIA GPU clusters (T4/A100/H100)</td></tr>
             </tbody>
           </table>
         </div>
 
-        <h2>2. Practical Safetensors Binary Inspection &amp; ONNX Export</h2>
-        <p>In Notebook 03, we download <code>model.safetensors</code> for <code>Qwen/Qwen2.5-0.5B-Instruct</code>, unpack the first 8 little-endian bytes to inspect the exact JSON byte offsets, and benchmark zero-copy single-tensor loading with <code>safe_open()</code>. We also export a SwiGLU block to ONNX (<code>opset_version=17, dynamo=False</code>) and verify parity against <code>onnxruntime</code> (<code>max_diff &lt; 1e-4</code>).</p>
+        <h2>2. Interactive Safetensors Binary Header Inspector &amp; ONNX Parity</h2>
+        <p>
+          Unlike Python <code>pickle</code>, a <code>.safetensors</code> file has a deterministic 3-region binary layout that enables zero-copy <code>mmap</code> cold starts. Click any byte region below to inspect how Notebook 03 parses <code>Qwen2.5-0.5B</code> headers:
+        </p>
 
-        <h2>3. Post-Training Quantization (PTQ): GPTQ, AWQ, NF4, SmoothQuant &amp; FP8</h2>
+        <div id="interactive-formats" class="card" style="margin:1rem 0;">
+          <div id="st-byte-map" class="byte-map">
+            <button class="byte-seg active" data-seg="len" type="button"><strong>[0 .. 8)</strong><br/><span style="font-size:0.8rem;color:var(--text-muted);">uint64 header_len (N)</span></button>
+            <button class="byte-seg" data-seg="json" type="button"><strong>[8 .. 8+N)</strong><br/><span style="font-size:0.8rem;color:var(--text-muted);">UTF-8 JSON Tensor Map</span></button>
+            <button class="byte-seg" data-seg="buf" type="button"><strong>[8+N .. EOF)</strong><br/><span style="font-size:0.8rem;color:var(--text-muted);">Raw Aligned Buffers (mmap)</span></button>
+          </div>
+          <div id="st-byte-detail" class="arch-box"></div>
+        </div>
+
+<pre class="code-pre" data-lang="python • Notebook 03 &amp; tests/test_e2e_local.py">import struct, json
+from safetensors import safe_open
+
+with open("model.safetensors", "rb") as f:
+    header_len = struct.unpack("&lt;Q", f.read(8))[0]
+    header = json.loads(f.read(header_len).decode("utf-8"))
+
+# Zero-copy lazy read of a single tensor without loading the entire checkpoint
+with safe_open("model.safetensors", framework="pt", device="cpu") as sf:
+    w = sf.get_tensor("model.layers.0.mlp.gate_proj.weight")</pre>
+
+        <p>Notebook 03 and <code>tests/test_e2e_local.py</code> also export a SwiGLU block via <code>torch.onnx.export(..., opset_version=17, dynamo=False)</code> and verify numerical parity against <code>onnxruntime</code> (<code>max_diff &lt; 1e-4</code>).</p>
+
+        <h2>3. Interactive Model Weights VRAM Calculator</h2>
+        <p>Because Decode is memory-bandwidth-bound, shrinking weights from <code>FP16 (2 B/param)</code> to <code>INT8/FP8 (1 B)</code> or <code>4-bit (0.55 B)</code> cuts HBM weight traffic directly while fitting larger models onto single GPUs:</p>
+
+        <div class="card" style="margin:1rem 0;">
+          <div class="controls-bar">
+            <div class="control-group">
+              <label for="vram-params">Model Scale</label>
+              <select id="vram-params">
+                <option value="0.5">0.5B (Qwen2.5-0.5B)</option>
+                <option value="1.5">1.5B</option>
+                <option value="3">3B</option>
+                <option value="7" selected>7B / 8B (Llama-3-8B)</option>
+                <option value="14">14B</option>
+                <option value="32">32B</option>
+                <option value="70">70B (Llama-3-70B)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="vram-prec">Precision</label>
+              <select id="vram-prec">
+                <option value="4">FP32 (4 B)</option>
+                <option value="2">FP16 / BF16 (2 B)</option>
+                <option value="1">INT8 / FP8 (1 B)</option>
+                <option value="0.55" selected>4-bit NF4 / AWQ / GGUF Q4 (~0.55 B)</option>
+              </select>
+            </div>
+          </div>
+          <div class="kpi-strip">
+            <div class="kpi"><div class="label">Weights</div><div id="vram-weights" class="val">--</div></div>
+            <div class="kpi"><div class="label">Est. Total (+15% KV/Act)</div><div id="vram-total" class="val">--</div></div>
+            <div class="kpi"><div class="label">Colab T4 Fit</div><div id="vram-t4" class="val">--</div></div>
+          </div>
+          <div class="chart-wrap"><canvas id="vram-canvas" width="560" height="210"></canvas></div>
+        </div>
+
+        <h2>4. Post-Training Quantization (PTQ) &amp; SmoothQuant</h2>
         <ul>
-          <li><strong>GPTQ (W4A16):</strong> Minimizes layer-wise reconstruction error <code>||WX − ŴX||²</code> sequentially using inverse Hessian approximations from a calibration set.</li>
-          <li><strong>AWQ (Activation-Aware Weight Quantization):</strong> Observes that ~1% of weight channels tied to large activation magnitudes carry most model sensitivity; scales those salient channels up before 4-bit rounding without mixed-precision hardware complexity.</li>
-          <li><strong>NF4 (NormalFloat 4-bit):</strong> Information-theoretically optimal quantile bins for zero-mean Gaussian weights (used with double quantization in <code>bitsandbytes</code>).</li>
-          <li><strong>SmoothQuant (W8A8):</strong> Activations suffer extreme outlier channels that break naive INT8 scaling. SmoothQuant migrates variance from activations into weights: <code>Y = (X · diag(s)⁻¹)(diag(s) · W)</code>, enabling fast INT8×INT8 Tensor Core GEMMs.</li>
-          <li><strong>FP8 (E4M3 / E5M2):</strong> Native on Hopper H100 &amp; Ada L4—doubles peak Tensor Core TFLOPS (e.g., H100 FP8 = 1,979 TFLOPS) with minimal accuracy loss.</li>
+          <li><strong>GPTQ (W4A16):</strong> Minimizes layer-wise reconstruction error <code>||WX − ŴX||²</code> sequentially using inverse Hessian approximations from calibration prompts.</li>
+          <li><strong>AWQ (Activation-Aware Weight Quantization):</strong> Protects the ~1% salient weight channels tied to large activation magnitudes by scaling those channels up before 4-bit rounding—avoiding mixed-precision hardware complexity.</li>
+          <li><strong>NF4 (NormalFloat 4-bit):</strong> Information-theoretically optimal quantile bins for zero-mean Gaussian weights (paired with double quantization in <code>bitsandbytes</code>).</li>
+          <li><strong>SmoothQuant (W8A8):</strong> Activations contain systematic outlier channels (e.g., 100× larger than median) that break naive INT8 scaling. SmoothQuant migrates variance from activations into weights: <code>Y = (X · diag(s)⁻¹)(diag(s) · W)</code>, unlocking 2× faster INT8×INT8 Tensor Core GEMMs.</li>
+          <li><strong>FP8 (E4M3 / E5M2):</strong> Native on NVIDIA Hopper (H100) &amp; Ada (L4)—doubles peak Tensor Core TFLOPS (H100 FP8 = <code>1,979 TFLOPS</code>) with near-FP16 perplexity.</li>
         </ul>
 
-        <h2>4. Why Naive W4A16 Fails vs. Marlin Fused Dequantization</h2>
+        <h2>5. Why Naive W4A16 Fails vs. Marlin Fused Dequantization</h2>
         <div class="admonition warn">
-          <div class="admonition-title">The Dequantization Memory Trap</div>
-          If a naive runtime reads INT4 weights from HBM, writes unpacked FP16 weights back to HBM, and then calls cuBLAS, it moves <strong>more HBM bytes than native FP16</strong>!
+          <div class="admonition-title">The Dequantization HBM Trap</div>
+          If a naive runtime reads INT4 weights (<code>0.5 B</code>) from HBM, writes unpacked FP16 weights (<code>2 B</code>) back to HBM, and then invokes cuBLAS (reading <code>2 B</code> again), it moves <strong>4.5 Bytes/param</strong>—more HBM traffic than native FP16!
         </div>
-        <p><strong>Marlin kernels</strong> solve this by reordering 4-bit weights offline for Tensor Core fragments, streaming packed INT4 asynchronously into SRAM/registers via <code>cp.async</code>, and unpacking + rescaling directly in registers right before <code>mma.sync</code>—delivering up to <strong>3.8× decode speedup</strong> over FP16.</p>
+        <p><strong>Marlin kernels</strong> reorder 4-bit weights offline into Tensor Core MMA fragment layouts, stream packed INT4 asynchronously into SRAM/registers via <code>cp.async</code>, and unpack + rescale directly inside registers right before <code>mma.sync</code>—delivering up to <strong>3.8× decode speedup</strong> over FP16.</p>
 
         <div id="mk-pager" class="mk-pager"></div>
       </article>
@@ -74,5 +138,7 @@
   </div>
 
   <script src="../mkdocs-shell.js"></script>
+  <script src="../app.js"></script>
+  <script src="../chapters.js"></script>
 </body>
 </html>

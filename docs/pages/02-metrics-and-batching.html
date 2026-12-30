@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>02. Metrics, Batching & Queuing — AI Inferencing Docs</title>
+  <title>02. Metrics, Batching &amp; Queuing — AI Inferencing Docs</title>
   <link rel="stylesheet" href="../styles.css" />
   <link rel="stylesheet" href="../mkdocs.css" />
 </head>
@@ -32,45 +32,138 @@
           <span class="pill green">GCP/NVIDIA 02_performance_metrics • Modular Metrics • RitOnchain Open-Loop</span>
         </div>
         <h1>02. Performance Metrics, Batching &amp; Open-Loop Queuing</h1>
-        <p><strong>Reference Basis:</strong> Built from Google Cloud &amp; NVIDIA's <code>02_performance_metrics.ipynb</code>, Modular's <em>Key Metrics</em> chapter, and RitOnchain's <em>Open-Loop Load Testing &amp; Little's Law</em>, implemented in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/02_performance_metrics.ipynb" target="_blank" rel="noopener">02_performance_metrics.ipynb</a> and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/moe_and_evals.py" target="_blank" rel="noopener">src/moe_and_evals.py</a>.</p>
+        <p>
+          <strong>Reference Basis:</strong> Built from
+          <a href="https://github.com/google-nvidia-learn/paths/tree/main/INFERENCE" target="_blank" rel="noopener">Google Cloud &amp; NVIDIA's <em>Inference Metrics</em></a>,
+          <a href="https://www.modular.com/llm-inference-handbook" target="_blank" rel="noopener">Modular's <em>Key Metrics</em></a>, and
+          <a href="https://github.com/RitOnchain/llm-inference-engineering" target="_blank" rel="noopener">RitOnchain's <em>Open-Loop Load Testing &amp; Little's Law</em></a>,
+          implemented in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/02_performance_metrics.ipynb" target="_blank" rel="noopener">02_performance_metrics.ipynb</a>
+          and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/moe_and_evals.py" target="_blank" rel="noopener">src/moe_and_evals.py</a>.
+        </p>
 
         <h2>1. The 5 Production Latency &amp; Throughput Metrics</h2>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Metric</th><th>Definition &amp; Formula</th><th>Primary Driver</th></tr></thead>
+            <thead><tr><th>Metric</th><th>Definition &amp; Formula</th><th>Primary Hardware Driver</th></tr></thead>
             <tbody>
-              <tr><td><strong>TTFT</strong></td><td>Time from request arrival to token #1 emitted (Queue Wait + Prefill)</td><td>Prompt length <code>S</code> &amp; prefix cache hits</td></tr>
-              <tr><td><strong>TPOT / ITL</strong></td><td>Inter-Token Latency between consecutive decode tokens (ms/tok)</td><td>Model weights + KV reads ÷ HBM BW</td></tr>
-              <tr><td><strong>E2E Latency</strong></td><td><code>TTFT + TPOT × (N_out − 1)</code></td><td>Both Prefill &amp; Decode + output length</td></tr>
+              <tr><td><strong>TTFT</strong></td><td>Time from request arrival to token #1 emitted (Queue Wait + Prefill)</td><td>Prompt length <code>S</code>, prefix cache hits &amp; Tensor Core FLOPS</td></tr>
+              <tr><td><strong>TPOT / ITL</strong></td><td>Inter-Token Latency between consecutive decode tokens (ms/tok)</td><td>Model weights + KV cache bytes ÷ achieved HBM BW (MBU)</td></tr>
+              <tr><td><strong>E2E Latency</strong></td><td><code>TTFT + TPOT × (N_out − 1)</code></td><td>Both Prefill &amp; Decode + generated sequence length</td></tr>
               <tr><td><strong>Throughput</strong></td><td><code>(Batch × 1000) / TPOT_ms</code> aggregate output tokens/sec</td><td>Batch size <code>B</code> raising Arithmetic Intensity</td></tr>
-              <tr><td><strong>Goodput</strong></td><td>Requests/sec that satisfy <em>both</em> <code>TTFT ≤ SLO</code> and <code>TPOT ≤ SLO</code></td><td>Optimal operating point before the Knee</td></tr>
+              <tr><td><strong>Goodput</strong></td><td>Requests/sec that satisfy <em>both</em> <code>TTFT ≤ SLO</code> and <code>TPOT ≤ SLO</code></td><td>Optimal operating batch right before the Knee Point</td></tr>
             </tbody>
           </table>
         </div>
 
-        <h2>2. Static Batching Padding Waste &amp; Left-Padding</h2>
-        <p>In causal language models, batched generation requires <strong>left-padding</strong> (<code>tokenizer.padding_side = "left"</code>) so the final real prompt token of every sequence aligns at column <code>-1</code> to predict token #1. However, rectangular static tensors waste both FLOPs and KV VRAM on <code>PAD</code> positions whenever prompt lengths vary.</p>
-        <p>In Notebook 02, we encode 4 prompts of wildly different lengths and explicitly plot the wasted <code>PAD</code> percentage—motivating <strong>Ragged Tensors</strong> and <strong>Continuous Batching</strong> in Step 05.</p>
+        <h2>2. Static Batching Padding Waste vs. Continuous Batching</h2>
+        <p>
+          In causal language models, naive batched generation requires <strong>left-padding</strong> (<code>tokenizer.padding_side = "left"</code>)
+          so the final real token of every prompt aligns at column <code>-1</code> to predict token #1. Rectangular static tensors waste both FLOPs
+          and KV VRAM on <code>PAD</code> positions, and force fast requests to sit idle waiting for the longest reply in the batch (head-of-line blocking).
+        </p>
 
-        <h2>3. The Throughput-vs-Latency Knee Point</h2>
-        <p>Because batching reuses weights fetched from HBM across <code>B</code> requests simultaneously, increasing <code>B</code> from <code>1 → 2 → 4 → 8 → 16</code> multiplies system throughput almost linearly at first. Eventually, however, compute or KV bandwidth saturates and TPOT spikes past your interactive SLO (e.g., <code>&gt;45 ms/tok</code>)—the <strong>Knee Point</strong>, where <strong>Goodput collapses to 0</strong>.</p>
-<pre class="code-pre"># From Notebook 02: Goodput SLO gating across batch sweep
-slo_ttft, slo_tpot = 250.0, 45.0
+        <div class="grid-2" style="margin:1rem 0;">
+          <div class="card">
+            <h3>Static Batching (38% Wasted Slots)</h3>
+            <p style="font-size:0.84rem;color:var(--danger);font-weight:600;margin-bottom:0.5rem;">Short requests stall until R2 finishes; red <code>×</code> slots burn HBM bandwidth.</p>
+            <div id="sched-static"></div>
+          </div>
+          <div class="card">
+            <h3>Continuous Batching (0% Idle Slots)</h3>
+            <p style="font-size:0.84rem;color:var(--accent-2);font-weight:600;margin-bottom:0.5rem;">Finished slots evict on EOS and immediately backfill R4–R6.</p>
+            <div id="sched-cont"></div>
+          </div>
+        </div>
+
+        <h2>3. Interactive Knee-Point &amp; Goodput SLO Simulator</h2>
+        <p>
+          Batching reuses fetched HBM weights across <code>B</code> concurrent requests, scaling throughput linearly at first.
+          Eventually compute or KV bandwidth saturates and TPOT breaches your interactive SLO (the <strong>Knee Point</strong>),
+          collapsing <strong>Goodput</strong> to zero. Drag the sliders below to locate the Knee Point under different SLOs:
+        </p>
+
+        <div id="interactive-metrics" class="card" style="margin:1rem 0;">
+          <div class="controls-bar">
+            <div class="control-group">
+              <label for="sim-prompt">Prompt Length <strong id="sim-prompt-val">256 tok</strong></label>
+              <input id="sim-prompt" type="range" min="32" max="2048" step="32" value="256" />
+            </div>
+            <div class="control-group">
+              <label for="sim-batch">Active Batch Size <strong id="sim-batch-val">B = 8</strong></label>
+              <input id="sim-batch" type="range" min="1" max="64" step="1" value="8" />
+            </div>
+            <div class="control-group">
+              <label for="sim-slo-ttft">TTFT SLO Limit <strong id="sim-slo-ttft-val">400 ms</strong></label>
+              <input id="sim-slo-ttft" type="range" min="100" max="2000" step="50" value="400" />
+            </div>
+            <div class="control-group">
+              <label for="sim-slo-tpot">TPOT SLO Limit <strong id="sim-slo-tpot-val">35 ms</strong></label>
+              <input id="sim-slo-tpot" type="range" min="10" max="100" step="5" value="35" />
+            </div>
+          </div>
+          <div class="kpi-strip">
+            <div class="kpi"><div class="label">TTFT</div><div id="kpi-ttft" class="val">--</div></div>
+            <div class="kpi"><div class="label">TPOT / ITL</div><div id="kpi-tpot" class="val">--</div></div>
+            <div class="kpi"><div class="label">Throughput</div><div id="kpi-tput" class="val">--</div></div>
+            <div class="kpi"><div class="label">SLO Goodput</div><div id="kpi-goodput" class="val">--</div></div>
+            <div class="kpi"><div class="label">E2E (64 out)</div><div id="kpi-e2e" class="val">--</div></div>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="knee-canvas" width="600" height="250"></canvas>
+          </div>
+        </div>
+
+<pre class="code-pre" data-lang="python • Notebook 02">slo_ttft, slo_tpot = 250.0, 45.0
 slo_met = (ttft_ms &lt;= slo_ttft) and (tpot_ms &lt;= slo_tpot)
 goodput_req_s = req_per_sec if slo_met else 0.0</pre>
 
         <h2>4. Closed-Loop vs. Open-Loop Poisson Queuing (Little's Law)</h2>
-        <p>A subtle production trap highlighted in <em>RitOnchain/llm-inference-engineering</em> is relying on <strong>closed-loop</strong> benchmarks (e.g., 8 worker threads waiting for each response before sending the next). If server latency doubles, closed-loop clients automatically halve their arrival rate—hiding queuing collapse!</p>
+        <p>
+          A classic benchmarking trap highlighted in <em>RitOnchain/llm-inference-engineering</em> is relying on <strong>closed-loop</strong>
+          benchmarks (e.g., 8 client threads waiting for each response before firing the next). When server latency doubles, closed-loop clients
+          automatically halve their arrival rate—hiding queuing collapse! Real traffic arrives <strong>open-loop</strong> (Poisson/bursty) at rate $\lambda$:
+        </p>
         <div class="formula-box">
           Little's Law: L = λ × W   (In-flight requests = Arrival Rate × Average Latency)<br/>
-          Server Utilization: ρ = λ / μ   (Queue Wait explodes as 1 / (1 − ρ) near ρ → 1.0)
+          Server Utilization: ρ = λ / μ   |   M/M/1 Queue Wait: W_q = (1 / μ) × [ρ / (1 − ρ)]
         </div>
-        <p>Our module <code>src/moe_and_evals.py</code> implements <code>simulate_poisson_queue()</code> to model open-loop exponential inter-arrival times. As observed in our executed local check:</p>
+
+        <div class="card" style="margin:1rem 0;">
+          <h3>Interactive Open-Loop Queue Collapse Explorer</h3>
+          <div class="controls-bar">
+            <div class="control-group">
+              <label for="p2-rho">Utilization ρ = λ/μ <strong id="p2-rho-val">0.75</strong></label>
+              <input id="p2-rho" type="range" min="15" max="98" step="1" value="75" />
+            </div>
+            <div class="control-group">
+              <label for="p2-mu">Server Capacity μ <strong id="p2-mu-val">20 req/s</strong></label>
+              <input id="p2-mu" type="range" min="5" max="60" step="1" value="20" />
+            </div>
+          </div>
+          <div class="kpi-strip">
+            <div class="kpi"><div class="label">Arrival Rate λ</div><div id="p2-lambda" class="val">--</div></div>
+            <div class="kpi"><div class="label">Mean Queue Wait</div><div id="p2-wait" class="val">--</div></div>
+            <div class="kpi"><div class="label">Est. P99 Queue Wait</div><div id="p2-p99" class="val">--</div></div>
+            <div class="kpi"><div class="label">In-Flight Requests L</div><div id="p2-inflight" class="val">--</div></div>
+          </div>
+        </div>
+
+        <p>Verified results from <code>simulate_poisson_queue()</code> in <code>src/moe_and_evals.py</code>:</p>
         <ul>
           <li>At <code>ρ = 0.30</code>: <code>P50 = 0.0 ms</code>, <code>P99 = 215.2 ms</code>, <code>0</code> KV preemptions</li>
           <li>At <code>ρ = 0.75</code>: <code>P50 = 66.0 ms</code>, <code>P99 = 392.1 ms</code>, <code>0</code> KV preemptions</li>
           <li>At <code>ρ = 0.96</code>: <code>P50 = 245.6 ms</code>, <code>P99 = 1050.9 ms</code>, <strong><code>47</code> KV preemptions</strong>!</li>
         </ul>
+
+        <div class="quiz-box" data-quiz data-answer="2" data-explain="Closed-loop benchmarks pause sending new requests while waiting for responses, artificially throttling arrival rate λ when latency rises—masking the 1/(1−ρ) open-loop queuing cliff.">
+          <strong>Quick Engineering Check:</strong> Why do production LLM clusters often suffer P99 latency collapses under real user traffic despite passing closed-loop concurrency=16 benchmarks?
+          <div class="quiz-options">
+            <button class="quiz-opt" type="button">A. Closed-loop benchmarks disable KV caching automatically.</button>
+            <button class="quiz-opt" type="button">B. Open-loop users always send 16x longer prompts than closed-loop scripts.</button>
+            <button class="quiz-opt" type="button">C. Closed-loop workers back off when latency rises, hiding queue explosion as ρ → 1.0 under Poisson arrivals.</button>
+          </div>
+          <div class="quiz-feedback"></div>
+        </div>
 
         <div id="mk-pager" class="mk-pager"></div>
       </article>
@@ -79,5 +172,7 @@ goodput_req_s = req_per_sec if slo_met else 0.0</pre>
   </div>
 
   <script src="../mkdocs-shell.js"></script>
+  <script src="../app.js"></script>
+  <script src="../chapters.js"></script>
 </body>
 </html>

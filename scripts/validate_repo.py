@@ -45,18 +45,42 @@ def validate_notebooks() -> None:
 
 
 def validate_docs() -> None:
-    html = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
-    js = (ROOT / "docs" / "app.js").read_text(encoding="utf-8")
-    glossary = (ROOT / "docs" / "glossary.js").read_text(encoding="utf-8")
-    css = (ROOT / "docs" / "styles.css").read_text(encoding="utf-8")
+    docs_dir = ROOT / "docs"
+    html_files = [docs_dir / "index.html", docs_dir / "lab.html", *sorted((docs_dir / "pages").glob("*.html"))]
+    assert len(html_files) == 9, f"Expected 9 HTML docs pages, found {len(html_files)}"
 
-    assert len(css) > 500, "styles.css looks unexpectedly small"
+    css_main = (docs_dir / "styles.css").read_text(encoding="utf-8")
+    css_mk = (docs_dir / "mkdocs.css").read_text(encoding="utf-8")
+    js_app = (docs_dir / "app.js").read_text(encoding="utf-8")
+    js_shell = (docs_dir / "mkdocs-shell.js").read_text(encoding="utf-8")
+    js_chap = (docs_dir / "chapters.js").read_text(encoding="utf-8")
+    glossary = (docs_dir / "glossary.js").read_text(encoding="utf-8")
+
+    assert len(css_main) > 1000 and len(css_mk) > 1000, "CSS stylesheets look unexpectedly small"
     assert "INFERENCE_GLOSSARY" in glossary, "glossary.js missing INFERENCE_GLOSSARY"
-    ids_in_html = set(re.findall(r'id="([^"]+)"', html))
-    ids_in_js = set(re.findall(r'getElementById\("([^"]+)"\)', js))
-    missing = ids_in_js - ids_in_html
-    assert not missing, f"IDs referenced in app.js missing from index.html: {missing}"
-    print(f"OK: Validated docs/index.html, styles.css, glossary.js, app.js ({len(ids_in_js)} interactive bindings).")
+    assert len(js_shell) > 500 and len(js_chap) > 500, "JS modules look unexpectedly small"
+
+    # Verify every local href/src across all HTML pages resolves to a real file
+    for html_path in html_files:
+        text = html_path.read_text(encoding="utf-8")
+        for attr_val in re.findall(r'(?:href|src)="([^"]+)"', text):
+            if attr_val.startswith(("http://", "https://", "#", "mailto:")):
+                continue
+            clean_rel = attr_val.split("#")[0].split("?")[0]
+            if not clean_rel:
+                continue
+            target = (html_path.parent / clean_rel).resolve()
+            assert target.exists(), f"{html_path.name} references missing asset: {attr_val}"
+
+    # Verify every ID referenced in app.js exists in lab.html
+    lab_html = (docs_dir / "lab.html").read_text(encoding="utf-8")
+    ids_in_lab = set(re.findall(r'id="([^"]+)"', lab_html))
+    ids_in_js = set(re.findall(r'getElementById\("([^"]+)"\)', js_app))
+    missing = ids_in_js - ids_in_lab
+    assert not missing, f"IDs referenced in app.js missing from lab.html: {missing}"
+    print(
+        f"OK: Validated {len(html_files)} HTML docs pages, CSS/JS assets, and {len(ids_in_js)} interactive bindings."
+    )
 
 
 def validate_src() -> None:

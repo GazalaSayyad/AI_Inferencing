@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>04. KV Cache, FlashAttn & SpecDec — AI Inferencing Docs</title>
+  <title>04. KV Cache, FlashAttn &amp; SpecDec — AI Inferencing Docs</title>
   <link rel="stylesheet" href="../styles.css" />
   <link rel="stylesheet" href="../mkdocs.css" />
 </head>
@@ -32,16 +32,21 @@
           <span class="pill green">Outcome School • Modular KV Cache Handbook</span>
         </div>
         <h1>04. KV Cache, FlashAttention &amp; Speculative Decoding</h1>
-        <p><strong>Reference Basis:</strong> Directly implements the optimization pillars from Outcome School's <em>LLM Inference Optimization</em> and Modular's <em>KV Cache</em> deep dive inside <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/04_kv_cache_and_optimizations.ipynb" target="_blank" rel="noopener">04_kv_cache_and_optimizations.ipynb</a>.</p>
+        <p>
+          <strong>Reference Basis:</strong> Directly implements the optimization pillars from
+          <a href="https://www.outcomeschool.com/" target="_blank" rel="noopener">Outcome School's <em>LLM Inference Optimization</em></a> and
+          <a href="https://www.modular.com/llm-inference-handbook" target="_blank" rel="noopener">Modular's <em>KV Cache</em> handbook</a>
+          inside <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/04_kv_cache_and_optimizations.ipynb" target="_blank" rel="noopener">04_kv_cache_and_optimizations.ipynb</a>.
+        </p>
 
         <h2>1. KV Caching: Eliminating <code>O(N²)</code> Recomputation</h2>
-        <p>In causal self-attention, token <code>t</code> only needs its own Query vector <code>q_t</code> dotted against all previous Keys <code>K_1..t</code> and Values <code>V_1..t</code>. Without caching, generating <code>N</code> tokens recomputes Keys and Values for every prior prefix token at every step (<code>1 + 2 + ... + N = O(N²)</code> work). Storing past K and V reduces each step to computing 1 new K/V pair and appending it.</p>
+        <p>In causal self-attention, generating token <code>t</code> only needs Query vector <code>q_t</code> dotted against past Keys <code>K_1..t</code> and Values <code>V_1..t</code>. Without caching, generating <code>N</code> tokens recomputes K and V for every prior prefix token at every step (<code>1 + 2 + ... + N = O(N²)</code> work). Caching K/V reduces each step to <code>O(1)</code> new K/V projections:</p>
         <div class="formula-box">
           KV Cache VRAM (Bytes) = 2 × L × n_kv_heads × d_head × S × B × bytes_per_element<br/>
           Example (Llama-3-8B: L=32, GQA=8 KV heads, d=128, S=4096, B=16, FP16=2B) = 8.59 GB
         </div>
 
-        <h2>2. Attention Variants: MHA vs. MQA vs. GQA vs. MLA</h2>
+        <h2>2. Attention Variants &amp; Interactive KV Cache Calculator</h2>
         <ul>
           <li><strong>MHA (Multi-Head Attention):</strong> <code>n_kv_heads == n_q_heads</code> (1:1). Highest KV memory footprint.</li>
           <li><strong>MQA (Multi-Query Attention):</strong> <code>n_kv_heads == 1</code>. Tiny KV cache (32× smaller), slight quality drop.</li>
@@ -49,15 +54,88 @@
           <li><strong>MLA (Multi-Head Latent Attention — DeepSeek):</strong> Compresses K and V into a shared low-rank latent vector cached in HBM, absorbing up-projection matrices into Q/O weights via matrix associativity.</li>
         </ul>
 
+        <div id="interactive-kv" class="card" style="margin:1rem 0;">
+          <h3>Live KV Cache &amp; GQA Sizing Lab</h3>
+          <div class="controls-bar">
+            <div class="control-group">
+              <label for="kv-layers">Layers <strong id="kv-layers-val">32</strong></label>
+              <input id="kv-layers" type="range" min="12" max="80" step="4" value="32" />
+            </div>
+            <div class="control-group">
+              <label for="kv-qheads">Q Heads</label>
+              <select id="kv-qheads"><option value="16">16</option><option value="32" selected>32</option><option value="64">64</option></select>
+            </div>
+            <div class="control-group">
+              <label for="kv-kvheads">KV Heads</label>
+              <select id="kv-kvheads"><option value="32">32 (MHA)</option><option value="8" selected>8 (GQA)</option><option value="2">2 (GQA)</option><option value="1">1 (MQA)</option></select>
+            </div>
+            <div class="control-group">
+              <label for="kv-seq">Context <strong id="kv-seq-val">4096 tok</strong></label>
+              <input id="kv-seq" type="range" min="512" max="16384" step="512" value="4096" />
+            </div>
+            <div class="control-group">
+              <label for="kv-batch">Batch <strong id="kv-batch-val">16</strong></label>
+              <input id="kv-batch" type="range" min="1" max="64" step="1" value="16" />
+            </div>
+            <div class="control-group">
+              <label for="kv-dtype">KV Precision</label>
+              <select id="kv-dtype"><option value="2" selected>FP16 (2 B)</option><option value="1">INT8 / FP8 (1 B)</option></select>
+            </div>
+          </div>
+          <div class="kpi-strip">
+            <div class="kpi"><div class="label">Selected KV</div><div id="kv-out-gb" class="val good">--</div></div>
+            <div class="kpi"><div class="label">Naive MHA</div><div id="kv-mha-gb" class="val bad">--</div></div>
+            <div class="kpi"><div class="label">Savings</div><div id="kv-ratio" class="val">--</div></div>
+          </div>
+          <div class="chart-wrap"><canvas id="kv-canvas" width="560" height="215"></canvas></div>
+        </div>
+
         <h2>3. FlashAttention: IO-Aware SRAM Tiling</h2>
-        <p>Standard attention computes <code>S = QKᵀ</code> of shape <code>[B, H, N, N]</code>, writes it to slow HBM, reads it back for softmax, writes <code>P</code> to HBM, and reads it back to multiply by <code>V</code>. <strong>FlashAttention</strong> tiles small blocks of <code>Q, K, V</code> into fast on-chip SRAM and maintains running <strong>online softmax</strong> statistics <code>(m(x), l(x))</code>, reducing HBM attention traffic from <code>O(N²)</code> to <code>O(N)</code>.</p>
-        <p>Notebook 04 benchmarks naive materialized attention vs. PyTorch <code>F.scaled_dot_product_attention(..., is_causal=True)</code> across context lengths <code>256 → 4096</code>.</p>
+        <p>Standard attention materializes <code>S = QKᵀ</code> of shape <code>[B, H, N, N]</code> in slow HBM, reads it back for softmax, writes <code>P</code> to HBM, and reads it back to multiply by <code>V</code>. <strong>FlashAttention</strong> tiles small blocks of <code>Q, K, V</code> into fast on-chip SRAM and maintains running <strong>online softmax</strong> statistics <code>(m(x), l(x))</code>, cutting HBM attention traffic from <code>O(N²)</code> to <code>O(N)</code>.</p>
+
+        <div class="card" style="margin:1rem 0;">
+          <h3>FlashAttention HBM Traffic Comparison (32 Heads, FP16, 1 Layer)</h3>
+          <div class="controls-bar">
+            <div class="control-group">
+              <label for="fa-seq">Sequence Length N <strong id="fa-seq-val">4096 tok</strong></label>
+              <input id="fa-seq" type="range" min="512" max="16384" step="512" value="4096" />
+            </div>
+          </div>
+          <div class="kpi-strip">
+            <div class="kpi"><div class="label">Naive O(N²) HBM IO</div><div id="fa-naive-mb" class="val bad">--</div></div>
+            <div class="kpi"><div class="label">FlashAttention O(N) IO</div><div id="fa-flash-mb" class="val good">--</div></div>
+            <div class="kpi"><div class="label">HBM Bandwidth Saved</div><div id="fa-ratio" class="val">--</div></div>
+          </div>
+        </div>
 
         <h2>4. KV Cache Compression (INT8/FP8 &amp; Eviction)</h2>
-        <p>Using symmetric per-token INT8 quantization (<code>scale = max(|x|) / 127</code>) immediately halves KV VRAM with <code>&lt;1%</code> reconstruction error (verified in both Notebook 04—supporting <code>transformers 5.x</code> <code>Cache.layers[0].keys</code> as well as <code>4.x</code>—and <code>tests/test_e2e_local.py</code>). At extreme context lengths, eviction policies like <strong>StreamingLLM</strong> retain initial "attention sink" tokens plus a sliding window, while <strong>H2O</strong> preserves Heavy-Hitter tokens.</p>
+        <p>Symmetric per-token INT8 quantization (<code>scale = max(|x|) / 127</code>) immediately halves KV VRAM with <code>&lt;2%</code> mean relative error (verified in Notebook 04—supporting <code>transformers 5.x</code> <code>Cache.layers[0].keys</code> as well as <code>4.x</code>—and <code>tests/test_e2e_local.py</code>). At extreme context lengths, eviction policies like <strong>StreamingLLM</strong> preserve initial "attention sink" tokens plus a sliding window, while <strong>H2O</strong> retains Heavy-Hitter tokens.</p>
 
         <h2>5. Speculative Decoding (Exact Lossless Acceleration)</h2>
-        <p>Because Decode is memory-bandwidth-bound, verifying <code>γ + 1</code> candidate tokens in one parallel forward pass costs roughly the <em>same wall time</em> as generating 1 token! Notebook 04 implements <strong>Prompt-Lookup (N-gram) Speculative Decoding</strong> from scratch—matching vLLM's zero-VRAM drafter—and explains <strong>Draft-Target</strong>, <strong>Medusa</strong> (parallel MLP heads), and <strong>EAGLE</strong> (feature-level autoregressive drafting), all mathematically preserving the exact target distribution via rejection sampling.</p>
+        <p>Because Decode is memory-bandwidth-bound, verifying <code>γ + 1</code> candidate tokens in one parallel forward pass costs roughly the <em>same wall time</em> as generating 1 token! Notebook 04 implements <strong>Prompt-Lookup (N-gram) Speculative Decoding</strong> from scratch (matching vLLM's zero-VRAM drafter), while rejection sampling preserves the exact target probability distribution across <strong>Draft-Target</strong>, <strong>Medusa</strong>, and <strong>EAGLE</strong>.</p>
+
+        <div class="card" style="margin:1rem 0;">
+          <h3>Interactive Speculative Decoding Speedup Calculator</h3>
+          <div class="controls-bar">
+            <div class="control-group">
+              <label for="sd-gamma">Draft Lookahead γ <strong id="sd-gamma-val">5 tok</strong></label>
+              <input id="sd-gamma" type="range" min="1" max="10" step="1" value="5" />
+            </div>
+            <div class="control-group">
+              <label for="sd-alpha">Token Acceptance α <strong id="sd-alpha-val">75%</strong></label>
+              <input id="sd-alpha" type="range" min="20" max="95" step="5" value="75" />
+            </div>
+            <div class="control-group">
+              <label for="sd-cost">Draft Step Cost (× Target) <strong id="sd-cost-val">0.08×</strong></label>
+              <input id="sd-cost" type="range" min="0" max="25" step="1" value="8" />
+            </div>
+          </div>
+          <div class="kpi-strip">
+            <div class="kpi"><div class="label">Expected Tokens τ</div><div id="sd-tau" class="val">--</div></div>
+            <div class="kpi"><div class="label">Net Decode Speedup</div><div id="sd-speedup" class="val good">--</div></div>
+          </div>
+          <div class="formula-box" style="margin:0;">τ = (1 − α^(γ + 1)) / (1 − α)   |   Speedup = τ / (1 + γ × draft_cost_ratio)</div>
+        </div>
 
         <div id="mk-pager" class="mk-pager"></div>
       </article>
@@ -66,5 +144,7 @@
   </div>
 
   <script src="../mkdocs-shell.js"></script>
+  <script src="../app.js"></script>
+  <script src="../chapters.js"></script>
 </body>
 </html>

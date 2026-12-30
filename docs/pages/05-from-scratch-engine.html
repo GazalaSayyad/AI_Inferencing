@@ -32,7 +32,14 @@
           <span class="pill green">Eason Huang (150 → 2,143 tok/s) • Outcome School • src/mini_engine.py</span>
         </div>
         <h1>05. Building a High-Throughput LLM Inference Engine From Scratch</h1>
-        <p><strong>Reference Basis:</strong> Structured directly around Eason Huang's 10-step engine progression (<em>Qwen3-0.6B on RTX 3060: 150 → 2,143 tok/s</em>) and Outcome School's PagedAttention &amp; Continuous Batching deep dives, implemented cleanly in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/05_from_scratch_inference_engine.ipynb" target="_blank" rel="noopener">05_from_scratch_inference_engine.ipynb</a> and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/mini_engine.py" target="_blank" rel="noopener">src/mini_engine.py</a>.</p>
+        <p>
+          <strong>Reference Basis:</strong> Structured directly around
+          <a href="https://easonhuang.dev/" target="_blank" rel="noopener">Eason Huang's 10-step from-scratch engine progression</a>
+          (<em>Qwen3-0.6B on RTX 3060: 150 → 2,143 tok/s, ~98% of vLLM</em>) and
+          <a href="https://www.outcomeschool.com/" target="_blank" rel="noopener">Outcome School's PagedAttention &amp; Continuous Batching deep dives</a>,
+          implemented cleanly in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/05_from_scratch_inference_engine.ipynb" target="_blank" rel="noopener">05_from_scratch_inference_engine.ipynb</a>
+          and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/mini_engine.py" target="_blank" rel="noopener">src/mini_engine.py</a>.
+        </p>
 
         <h2>1. The 7-Stage Engine Optimization Ladder</h2>
         <div class="table-wrap">
@@ -49,20 +56,39 @@
             </tbody>
           </table>
         </div>
+        <div class="chart-wrap" style="margin-bottom:1.25rem;">
+          <canvas id="ladder-canvas" width="880" height="245"></canvas>
+        </div>
 
         <h2>2. Continuous Batching + Chunked Prefill (<code>ContinuousScheduler</code>)</h2>
-        <p>In <code>src/mini_engine.py</code>, <code>ContinuousScheduler.step_plan()</code> executes four strict phases every iteration:</p>
+        <p>In <code>src/mini_engine.py</code>, <code>ContinuousScheduler.step_plan()</code> executes four strict phases every iteration—ensuring new long-prompt prefills never starve streaming decode users:</p>
         <ol>
           <li><strong>Evict &amp; Free:</strong> Any request reaching <code>EOS</code> or <code>max_new_tokens</code> immediately frees its physical KV blocks back to <code>PagedKVPool</code>.</li>
           <li><strong>Admit &amp; Match Prefix:</strong> Waiting requests enter open slots up to <code>max_batch_reqs</code>, checking <code>PrefixCacheManager.match_prefix()</code> first.</li>
           <li><strong>Decode Priority:</strong> Every prefilled active request is allocated <code>1</code> token from <code>token_budget</code> first—protecting streaming TPOT/ITL!</li>
-          <li><strong>Chunked Prefill Remainder:</strong> Remaining <code>max_num_batched_tokens</code> budget is sliced into prefill chunks (<code>min(req.remaining_prefill, token_budget)</code>) so giant prompts never stall active users.</li>
+          <li><strong>Chunked Prefill Remainder:</strong> Remaining <code>max_num_batched_tokens</code> budget is sliced into prefill chunks (<code>min(req.remaining_prefill, token_budget)</code>).</li>
         </ol>
 
-        <h2>3. PagedAttention (<code>PagedKVPool</code>) &amp; Fragmentation Elimination</h2>
-        <p>Instead of pre-allocating <code>[B, max_model_len, H, D]</code> contiguously, <code>PagedKVPool</code> allocates a single physical pool <code>[num_layers, num_blocks, block_size, num_kv_heads, head_dim]</code> and maintains per-request <code>block_table: List[int]</code> with reference counts (<code>ref_counts</code>) for Copy-on-Write / Prefix Sharing.</p>
-<pre class="code-pre"># From src/mini_engine.py: non-contiguous virtual-to-physical block allocation
-def ensure_blocks_for_tokens(self, req: EngineRequest, target_token_count: int) -&gt; int:
+        <h2>3. Interactive PagedAttention (<code>PagedKVPool</code>) + Prefix Cache Simulator</h2>
+        <p>
+          Instead of pre-allocating <code>[B, max_model_len, H, D]</code> contiguously, <code>PagedKVPool</code> allocates a single physical pool
+          <code>[num_layers, num_blocks, block_size, num_kv_heads, head_dim]</code> and tracks per-request <code>block_table: List[int]</code>
+          plus reference counts (<code>ref_counts</code>) for zero-copy prefix sharing. Experiment with allocating &amp; freeing blocks below:
+        </p>
+
+        <div id="interactive-paged" class="card" style="margin:1rem 0;">
+          <h3>Live 24-Block Physical KV Pool (16 tokens / block)</h3>
+          <p id="paged-status" style="margin-bottom:0.65rem;font-size:0.88rem;"></p>
+          <div style="display:flex;flex-wrap:wrap;gap:0.45rem;">
+            <button id="btn-add-a" class="btn small" type="button">+16 tok to Req A</button>
+            <button id="btn-add-c" class="btn small" type="button">+16 tok to Req C</button>
+            <button id="btn-free-b" class="btn small" type="button">Finish &amp; Free Req B</button>
+            <button id="btn-reset-kv" class="btn small" type="button">Reset Pool</button>
+          </div>
+          <div id="paged-block-grid" class="block-grid"></div>
+        </div>
+
+<pre class="code-pre" data-lang="python • src/mini_engine.py">def ensure_blocks_for_tokens(self, req: EngineRequest, target_token_count: int) -&gt; int:
     needed_blocks = (target_token_count + self.block_size - 1) // self.block_size
     added = 0
     while len(req.block_table) &lt; needed_blocks:
@@ -71,7 +97,16 @@ def ensure_blocks_for_tokens(self, req: EngineRequest, target_token_count: int) 
     return added</pre>
 
         <h2>4. Hash-Chained Automatic Prefix Caching (<code>PrefixCacheManager</code>)</h2>
-        <p>Each full 16-token block is keyed by <code>sha256(f"{parent_hash}:{token_chunk}")</code>. Chaining <code>parent_hash</code> ensures a block matches <em>only</em> when the entire preceding prefix is identical—allowing multiple requests sharing a 1,000-token system prompt to retain identical physical blocks (<code>pool.retain_block(blk_id)</code>) and skip Prefill in <code>O(1)</code>!</p>
+        <p>
+          Each full 16-token block is keyed by <code>sha256(f"{parent_hash}:{token_chunk}")</code>. Chaining <code>parent_hash</code> ensures
+          a block matches <em>only</em> when the entire preceding prefix is identical—allowing concurrent sessions sharing a 1,000-token system prompt
+          to retain identical physical blocks (<code>pool.retain_block(blk_id)</code>) and skip Prefill in <code>O(1)</code>!
+        </p>
+
+        <details class="deep-dive">
+          <summary>Why Non-Contiguous Block Tables Enable Copy-on-Write (CoW) Beam Search &amp; Multi-Turn Reuse</summary>
+          <p>When two requests share blocks <code>#0</code> and <code>#1</code>, <code>ref_counts[0] = 2</code> and <code>ref_counts[1] = 2</code>. If Request A completes and calls <code>free_request_blocks()</code>, <code>ref_counts[0]</code> decrements to <code>1</code>—keeping the shared system prompt KV states alive in HBM for Request B (and future requests) without copying a single byte. Only the final partial block where outputs diverge gets a newly allocated physical block.</p>
+        </details>
 
         <div id="mk-pager" class="mk-pager"></div>
       </article>
@@ -80,5 +115,7 @@ def ensure_blocks_for_tokens(self, req: EngineRequest, target_token_count: int) 
   </div>
 
   <script src="../mkdocs-shell.js"></script>
+  <script src="../app.js"></script>
+  <script src="../chapters.js"></script>
 </body>
 </html>

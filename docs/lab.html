@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Interactive Simulators &amp; 38-Term Glossary Lab — AI Inferencing</title>
+  <title>Interactive Simulators &amp; 40-Term Glossary Lab — AI Inferencing</title>
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="mkdocs.css" />
 </head>
@@ -29,10 +29,10 @@
       <article id="mk-article" class="mk-article">
         <div class="badge-row">
           <span class="pill">Interactive Calculators &amp; Canvas Charts</span>
-          <span class="pill green">38-Term Searchable Encyclopedia</span>
+          <span class="pill green">40-Term Searchable Encyclopedia</span>
         </div>
         <h1>Interactive Simulators &amp; Technical Glossary Lab</h1>
-        <p>Experiment live with GPU Roofline physics, Knee-Point SLOs, Weight VRAM, KV Cache sizing, PagedAttention blocks, Multi-GPU Parallelism, Unit Economics, and MoE sharding.</p>
+        <p>Experiment live with GPU Roofline physics, Knee-Point SLOs, Weight VRAM, KV Cache sizing, PagedAttention blocks, Multi-GPU Parallelism, Unit Economics, and MoE sharding—plus search all 40 deep technical encyclopedia terms.</p>
 
         <h2>1. Interactive 5-Stage Pipeline &amp; GPU Roofline</h2>
         <div class="card" style="margin-bottom:1.25rem;">
@@ -42,14 +42,16 @@
         </div>
 
         <div class="card" style="margin-bottom:1.25rem;">
-          <h3>GPU Roofline Simulator (T4 vs. RTX 3060 vs. A100)</h3>
+          <h3>GPU Roofline Simulator (T4 vs. L4 vs. RTX 3060 vs. A100 vs. H100)</h3>
           <div class="controls-bar">
             <div class="control-group">
               <label for="roofline-gpu">Target GPU</label>
               <select id="roofline-gpu">
                 <option value="t4">NVIDIA T4 (Colab Free • 65 TF, 320 GB/s)</option>
+                <option value="l4">NVIDIA L4 (24GB • 121 TF, 300 GB/s)</option>
                 <option value="rtx3060">NVIDIA RTX 3060 (12GB • 51 TF, 360 GB/s)</option>
                 <option value="a100">NVIDIA A100 (80GB • 312 TF, 2.04 TB/s)</option>
+                <option value="h100">NVIDIA H100 SXM (80GB • 989 TF, 3.35 TB/s)</option>
               </select>
             </div>
             <div class="control-group">
@@ -71,7 +73,7 @@
             <div class="kpi"><div class="label">Bottleneck Regime</div><div id="roofline-regime" class="val warn">Memory-BW Bound</div></div>
           </div>
           <div class="chart-wrap">
-            <canvas id="roofline-canvas" width="560" height="260"></canvas>
+            <canvas id="roofline-canvas" width="600" height="265"></canvas>
           </div>
         </div>
 
@@ -102,7 +104,7 @@
           <div class="kpi"><div class="label">E2E (64 out)</div><div id="kpi-e2e" class="val">--</div></div>
         </div>
         <div class="chart-wrap" style="margin-bottom:1.25rem;">
-          <canvas id="knee-canvas" width="560" height="250"></canvas>
+          <canvas id="knee-canvas" width="600" height="255"></canvas>
         </div>
 
         <h2>3. Model Weights VRAM &amp; KV Cache Calculators</h2>
@@ -181,19 +183,19 @@
         <div class="grid-2" style="margin-bottom:1.25rem;">
           <div class="card">
             <h3>Static vs. Continuous Batching</h3>
-            <h4 style="font-size:0.86rem;color:#fca5a5;margin-bottom:0.35rem;">Static Batching (38% Wasted Slots)</h4>
+            <p style="font-size:0.84rem;color:var(--danger);font-weight:700;margin-bottom:0.35rem;">Static Batching (Wasted Padding Slots)</p>
             <div id="sched-static" style="margin-bottom:1rem;"></div>
-            <h4 style="font-size:0.86rem;color:#6ee7b7;margin-bottom:0.35rem;">Continuous Batching (0% Idle Slots)</h4>
+            <p style="font-size:0.84rem;color:var(--accent-2);font-weight:700;margin-bottom:0.35rem;">Continuous Batching (0% Idle Slots)</p>
             <div id="sched-cont"></div>
           </div>
           <div class="card">
             <h3>Interactive PagedAttention + Prefix Cache Pool</h3>
-            <p id="paged-status" style="margin-bottom:0.6rem;"></p>
+            <p id="paged-status" style="margin-bottom:0.6rem;font-size:0.88rem;"></p>
             <div style="display:flex;flex-wrap:wrap;gap:0.45rem;">
-              <button id="btn-add-a" class="btn small">+16 tok to Req A</button>
-              <button id="btn-add-c" class="btn small">+16 tok to Req C</button>
-              <button id="btn-free-b" class="btn small">Finish &amp; Free Req B</button>
-              <button id="btn-reset-kv" class="btn small">Reset Pool</button>
+              <button id="btn-add-a" class="btn small" type="button">+16 tok to Req A</button>
+              <button id="btn-add-c" class="btn small" type="button">+16 tok to Req C</button>
+              <button id="btn-free-b" class="btn small" type="button">Finish &amp; Free Req B</button>
+              <button id="btn-reset-kv" class="btn small" type="button">Reset Pool</button>
             </div>
             <div id="paged-block-grid" class="block-grid"></div>
           </div>
@@ -267,7 +269,7 @@
           </div>
         </div>
 
-        <h2>6. Searchable 38-Term Deep Technical Glossary</h2>
+        <h2>6. Searchable 40-Term Deep Technical Glossary</h2>
         <div class="search-bar">
           <input id="glossary-search" class="search-input" type="search" placeholder="Search terms (e.g., SmoothQuant, PagedAttention, llm-d, Marlin, Triton, MBU)..." />
           <div id="glossary-filters" class="filter-pills"></div>

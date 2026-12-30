@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>07. Triton, Evals, MoE & SRE Ops — AI Inferencing Docs</title>
+  <title>07. Triton, Evals, MoE &amp; SRE Ops — AI Inferencing Docs</title>
   <link rel="stylesheet" href="../styles.css" />
   <link rel="stylesheet" href="../mkdocs.css" />
 </head>
@@ -32,36 +32,109 @@
           <span class="pill green">100 Days of Inference • RitOnchain Parts 4–6 • SRE Ops</span>
         </div>
         <h1>07. Triton Kernels, Quality Evals, MoE, Parallelism &amp; SRE Operations</h1>
-        <p><strong>Reference Basis:</strong> Synthesized from <em>100 Days of Inference</em> (Philip Kiely's <em>Inference Engineering</em>) and RitOnchain Parts 4–6, implemented in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/07_kernels_quality_evals_and_moe.ipynb" target="_blank" rel="noopener">07_kernels_quality_evals_and_moe.ipynb</a>, <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/moe_and_evals.py" target="_blank" rel="noopener">src/moe_and_evals.py</a>, <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/parallelism_calc.py" target="_blank" rel="noopener">src/parallelism_calc.py</a>, and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/unit_economics.py" target="_blank" rel="noopener">src/unit_economics.py</a>.</p>
+        <p>
+          <strong>Reference Basis:</strong> Synthesized from
+          <a href="https://github.com/elizabetht/100-days-of-inference" target="_blank" rel="noopener"><em>100 Days of Inference</em></a>
+          (Philip Kiely's <em>Inference Engineering</em>) and
+          <a href="https://github.com/RitOnchain/llm-inference-engineering" target="_blank" rel="noopener">RitOnchain Parts 4–6</a>,
+          implemented in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/07_kernels_quality_evals_and_moe.ipynb" target="_blank" rel="noopener">07_kernels_quality_evals_and_moe.ipynb</a>,
+          <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/moe_and_evals.py" target="_blank" rel="noopener">src/moe_and_evals.py</a>,
+          <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/parallelism_calc.py" target="_blank" rel="noopener">src/parallelism_calc.py</a>,
+          and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/unit_economics.py" target="_blank" rel="noopener">src/unit_economics.py</a>.
+        </p>
 
         <h2>1. Custom OpenAI Triton Kernel Fusion (<code>@triton.jit</code> RMSNorm)</h2>
-        <p>Unfused PyTorch RMSNorm launches separate GPU kernels for <code>pow(2)</code>, <code>mean</code>, <code>rsqrt</code>, and weight scaling—performing 3+ HBM round-trips. In Notebook 07, our <code>@triton.jit</code> kernel loads an entire row into SRAM registers once, normalizes in FP32, and stores back to HBM in <strong>1 single pass</strong>.</p>
+        <p>Unfused PyTorch RMSNorm launches separate GPU kernels for <code>pow(2)</code>, <code>mean</code>, <code>rsqrt</code>, and weight scaling—performing 3+ HBM round-trips. In Notebook 07, our <code>@triton.jit</code> kernel loads an entire row into SRAM registers once, computes variance in FP32, and writes normalized outputs back to HBM in <strong>1 single pass</strong> (typically 1.5×–3.0× faster on norm/activation ops).</p>
+
+<pre class="code-pre" data-lang="python • Notebook 07 (@triton.jit)">@triton.jit
+def fused_rmsnorm_kernel(X_ptr, W_ptr, Y_ptr, stride, N, eps, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    cols = tl.arange(0, BLOCK)
+    mask = cols &lt; N
+    x = tl.load(X_ptr + row * stride + cols, mask=mask, other=0.0).to(tl.float32)
+    w = tl.load(W_ptr + cols, mask=mask, other=0.0).to(tl.float32)
+    rstd = tl.rsqrt(tl.sum(x * x, axis=0) / N + eps)
+    tl.store(Y_ptr + row * stride + cols, x * rstd * w, mask=mask)</pre>
 
         <h2>2. Quantization Quality Regression Evals (Perplexity &amp; KL-Div)</h2>
-        <p>Production engineering never ships INT4/FP8/INT8-KV on tok/s alone. <code>src/moe_and_evals.py</code> implements <code>compute_perplexity_from_logits()</code> and <code>compute_kl_divergence()</code> to ensure <code>ΔPerplexity &lt; 0.1–0.3</code> and mean logit <code>KL(P_fp16 || P_quant) &lt; 0.02</code>.</p>
+        <p>Production engineering never ships INT4/FP8/INT8-KV on tok/s alone. <code>src/moe_and_evals.py</code> implements <code>compute_perplexity_from_logits()</code> and <code>compute_kl_divergence()</code> to verify <code>ΔPerplexity &lt; 0.1–0.3</code> and mean logit <code>KL(P_fp16 || P_quant) &lt; 0.02</code> alongside task-level JSON tool-calling &amp; GSM8K checks.</p>
 
-        <h2>3. Mixture-of-Experts (MoE) &amp; Distributed Parallelism</h2>
+        <h2>3. Mixture-of-Experts (MoE) &amp; Multi-GPU Parallelism Calculator</h2>
         <ul>
           <li><strong>MoE Memory-vs-Compute Trap:</strong> <code>DeepSeek-V3</code> activates 37B params per token (fast compute), yet all 671B weights must fit in GPU HBM! Notebook 07 builds a PyTorch <code>SparseMoELayer</code> showing how skewed Top-K routing creates GPU stragglers during <code>All-to-All</code> dispatch.</li>
           <li><strong>Tensor Parallelism (TP):</strong> Splits intra-layer weights &amp; KV heads across GPUs; incurs <code>2 × L</code> <strong>AllReduce</strong> collectives per token (requires intra-node NVLink).</li>
-          <li><strong>Pipeline (PP) &amp; Data Parallelism (DP):</strong> PP splits layers across nodes via P2P Send/Recv (watch pipeline bubbles); DP scales horizontally with zero cross-replica collectives behind a cache-aware L7 router.</li>
+          <li><strong>Pipeline (PP) &amp; Data Parallelism (DP):</strong> PP splits layers across nodes via P2P Send/Recv (bubble fraction <code>(PP−1)/(M+PP−1)</code>); DP scales horizontally with zero cross-replica collectives behind a cache-aware L7 router.</li>
         </ul>
 
-        <h2>4. Unit Economics (<code>$/1M Tokens</code>)</h2>
+        <div id="interactive-ops" class="card" style="margin:1rem 0;">
+          <h3>Interactive Multi-GPU Parallelism &amp; Sharding Calculator (<code>ClusterConfig</code>)</h3>
+          <div class="controls-bar">
+            <div class="control-group"><label for="par-model">Model</label><select id="par-model"><option value="7|32">7B/8B (32L)</option><option value="32|64">32B (64L)</option><option value="70|80" selected>70B (80L)</option><option value="405|126">405B (126L)</option></select></div>
+            <div class="control-group"><label for="par-prec">Precision</label><select id="par-prec"><option value="2" selected>FP16 (2 B)</option><option value="1">FP8 (1 B)</option><option value="0.55">4-bit (~0.55 B)</option></select></div>
+            <div class="control-group"><label for="par-tp">TP</label><select id="par-tp"><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8" selected>8</option></select></div>
+            <div class="control-group"><label for="par-pp">PP</label><select id="par-pp"><option value="1" selected>1</option><option value="2">2</option><option value="4">4</option></select></div>
+            <div class="control-group"><label for="par-dp">DP</label><select id="par-dp"><option value="1" selected>1</option><option value="2">2</option><option value="4">4</option></select></div>
+          </div>
+          <div class="kpi-strip">
+            <div class="kpi"><div class="label">Total GPUs</div><div id="par-gpus" class="val">--</div></div>
+            <div class="kpi"><div class="label">VRAM / GPU</div><div id="par-vram" class="val">--</div></div>
+            <div class="kpi"><div class="label">Collectives / Tok</div><div id="par-comm" class="val">--</div></div>
+          </div>
+          <div id="par-advice" class="formula-box" style="margin:0;"></div>
+        </div>
+
+        <h2>4. Unit Economics (<code>$/1M Tokens</code>) &amp; MoE Sizing</h2>
         <div class="formula-box">
           $/1M Tokens = (GPU_$/hr × Num_GPUs) ÷ (Goodput_tok/s × Duty_Cycle × 3600) × 1,000,000
         </div>
         <p>Using <code>src/unit_economics.py</code>: a Cloud T4 (<code>$0.35/hr</code>) sustaining <code>1,200 tok/s</code> at <code>65%</code> diurnal utilization costs just <strong><code>$0.1246</code> per 1M output tokens</strong>. Doubling Goodput via PagedAttention + Prefix Caching + Quantization cuts serving cost directly in half.</p>
 
-        <h2>5. Multimodal Profiles &amp; SRE Incident Playbooks</h2>
+        <div class="grid-2" style="margin:1rem 0;">
+          <div class="card">
+            <h3>Unit Economics Calculator</h3>
+            <div class="controls-bar">
+              <div class="control-group"><label for="eco-gpu">GPU Price</label><select id="eco-gpu"><option value="0.35">T4 ($0.35/hr)</option><option value="0.75">L4 ($0.75/hr)</option><option value="2.20" selected>A100 ($2.20/hr)</option><option value="3.50">H100 ($3.50/hr)</option><option value="4.50">H200 ($4.50/hr)</option></select></div>
+              <div class="control-group"><label for="eco-gpus">GPUs <strong id="eco-gpus-val">1</strong></label><input id="eco-gpus" type="range" min="1" max="8" step="1" value="1" /></div>
+              <div class="control-group"><label for="eco-tps">Goodput <strong id="eco-tps-val">1200 tok/s</strong></label><input id="eco-tps" type="range" min="100" max="6000" step="100" value="1200" /></div>
+              <div class="control-group"><label for="eco-util">Duty Cycle <strong id="eco-util-val">65%</strong></label><input id="eco-util" type="range" min="20" max="95" step="5" value="65" /></div>
+            </div>
+            <div class="kpi-strip">
+              <div class="kpi"><div class="label">Optimized $/1M</div><div id="eco-cpm" class="val good">--</div></div>
+              <div class="kpi"><div class="label">Naive $/1M</div><div id="eco-naive-cpm" class="val bad">--</div></div>
+              <div class="kpi"><div class="label">Tokens / $</div><div id="eco-tpd" class="val">--</div></div>
+            </div>
+            <div class="chart-wrap"><canvas id="eco-canvas" width="520" height="190"></canvas></div>
+          </div>
+
+          <div class="card">
+            <h3>Sparse MoE Memory Calculator</h3>
+            <div class="controls-bar">
+              <div class="control-group"><label for="moe-model">MoE Model</label><select id="moe-model"><option value="46.7|12.9|8|2">Mixtral-8x7B</option><option value="57.4|14.3|64|8">Qwen2.5-MoE-57B</option><option value="671|37|256|8" selected>DeepSeek-V3</option></select></div>
+              <div class="control-group"><label for="moe-prec">Precision</label><select id="moe-prec"><option value="2">BF16 (2 B)</option><option value="1" selected>FP8 (1 B)</option><option value="0.55">4-bit (~0.55 B)</option></select></div>
+              <div class="control-group"><label for="moe-gpus">EP×TP <strong id="moe-gpus-val">8 GPUs</strong></label><input id="moe-gpus" type="range" min="1" max="32" step="1" value="8" /></div>
+            </div>
+            <div class="kpi-strip">
+              <div class="kpi"><div class="label">Total Weights</div><div id="moe-total-gb" class="val warn">--</div></div>
+              <div class="kpi"><div class="label">Weights / GPU</div><div id="moe-per-gpu" class="val good">--</div></div>
+              <div class="kpi"><div class="label">Sparsity</div><div id="moe-sparsity" class="val">--</div></div>
+            </div>
+          </div>
+        </div>
+
+        <h2>5. Interactive SRE Incident Diagnostic Playbook &amp; Multimodal Profiles</h2>
+        <div class="card" style="margin:1rem 0;">
+          <h3>Click a Production Symptom to Diagnose PromQL &amp; Remediation</h3>
+          <div id="sre-symptom-btns" class="pipeline-steps"></div>
+          <div id="sre-symptom-detail" class="arch-box"></div>
+        </div>
+
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Production Incident / Modality</th><th>Telemetry Signal</th><th>Root Cause &amp; Remediation</th></tr></thead>
+            <thead><tr><th>Modality / Workload</th><th>Bottleneck Signature</th><th>Engineering Acceleration</th></tr></thead>
             <tbody>
-              <tr><td><strong>KV Preemption Storm</strong></td><td><code>vllm:num_preemptions_total &gt; 0</code></td><td>Over-admission exhausted PagedKV pool → lower <code>max_num_seqs</code>, enable FP8 KV, add admission control</td></tr>
-              <tr><td><strong>P99 ITL Jitter Spike</strong></td><td><code>time_per_output_token_seconds</code></td><td>Large Prefill blocking Decode → enable Chunked Prefill or Disaggregated Prefill-Decode</td></tr>
-              <tr><td><strong>VLM Image Prefill Spike</strong></td><td>1 HD PDF ≈ 1,500 visual tokens</td><td>Cap image tile resolution &amp; enable Prefix Caching for multi-turn document Q&amp;A</td></tr>
-              <tr><td><strong>Diffusion / Voice Latency</strong></td><td>CFG = 2× batch; Voice &lt; 300ms</td><td>Diffusion: step distillation + FP8 + TeaCache; Voice: streaming VAD + small fast LLM</td></tr>
+              <tr><td><strong>Vision-Language (VLMs)</strong></td><td>1 HD PDF image ≈ 1,500 visual tokens → spikes Prefill &amp; KV HBM</td><td>Cap image tile resolution &amp; enable Prefix Caching for multi-turn document Q&amp;A</td></tr>
+              <tr><td><strong>Real-Time Voice Agents</strong></td><td>End-to-end turn budget <code>&lt;300 ms</code> (VAD + ASR + LLM + TTS)</td><td>Streaming chunked TTS + small fast 1B–8B model + Speculative Decoding</td></tr>
+              <tr><td><strong>Diffusion / DiT Video</strong></td><td>Compute-bound across 20–50 denoising steps at 2× CFG batch</td><td>Step distillation (4–8 steps), FP8 Tensor Cores &amp; TeaCache residual reuse</td></tr>
             </tbody>
           </table>
         </div>
@@ -73,5 +146,7 @@
   </div>
 
   <script src="../mkdocs-shell.js"></script>
+  <script src="../app.js"></script>
+  <script src="../chapters.js"></script>
 </body>
 </html>
