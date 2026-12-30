@@ -17,6 +17,20 @@ def validate_notebooks() -> None:
         data = json.loads(nb_path.read_text(encoding="utf-8"))
         assert data.get("nbformat") == 4, f"{nb_path.name}: nbformat must be 4"
         assert len(data.get("cells", [])) >= 6, f"{nb_path.name}: too few cells"
+        metadata = data.get("metadata", {})
+        assert metadata.get("accelerator") == "GPU", f"{nb_path.name}: Colab accelerator must be GPU"
+        assert metadata.get("colab", {}).get("gpuType") == "T4", f"{nb_path.name}: Colab GPU type must be T4"
+
+        code_sources = [
+            "".join(cell["source"])
+            for cell in data["cells"]
+            if cell["cell_type"] == "code"
+        ]
+        all_code = "\n".join(code_sources)
+        assert (
+            "CUDA is required for this GPU notebook" in all_code
+            or "vLLM requires a CUDA GPU" in all_code
+        ), f"{nb_path.name}: missing a CUDA runtime guard"
 
         for idx, cell in enumerate(data["cells"]):
             if cell["cell_type"] == "code":

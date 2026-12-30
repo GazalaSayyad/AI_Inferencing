@@ -57,7 +57,7 @@ AI_Inferencing/
 │   ├── parallelism_calc.py              # TP / PP / DP VRAM & AllReduce sharding calculator
 │   ├── unit_economics.py                # $/1M tokens & Goodput density economics calculator
 │   └── vllm_e2e_client.py               # OpenAI-compatible vLLM streaming load & /metrics client
-├── scripts/                             # Reproducible notebook generators & repo validator
+├── scripts/                             # Notebook generators and repository validator
 ├── tests/
 │   └── test_engine.py                   # Unit tests for from-scratch engine primitives
 └── requirements.txt
@@ -65,20 +65,22 @@ AI_Inferencing/
 
 ---
 
-## Deploying to Your GitHub Pages (`GazalaSayyad`)
+## Publishing and GitHub Pages
 
-1. Create a public GitHub repository named `AI_Inferencing` under `https://github.com/GazalaSayyad`.
-   *(If you choose a different repo name, replace `AI_Inferencing` in the Colab badge URLs inside `README.md` and `docs/index.html`.)*
-2. Push this repository to GitHub:
-   ```bash
-   git add .
-   git commit -m "Add AI inferencing from-scratch Colab notebooks and GitHub Pages site"
-   git remote add origin https://github.com/GazalaSayyad/AI_Inferencing.git
-   git push -u origin main
-   ```
-3. Enable GitHub Pages in **Repository → Settings → Pages**:
-   - Either select **Source: GitHub Actions** (uses `.github/workflows/deploy-pages.yml` automatically), **or**
-   - Select **Source: Deploy from a branch → `main` / `/docs`**.
+Push the local branch to the existing GitHub repository. Check `git remote -v` first; do not add `origin` if it is already configured.
+
+```powershell
+git add .
+git commit -m "Update inference tutorial"
+git push --set-upstream origin main
+```
+
+If Git reports there is nothing to commit, skip the commit command and push. If you use SSH, ensure `origin` points at the SSH host/account configured for this repository.
+
+Enable GitHub Pages in **Repository → Settings → Pages**:
+- Select **Source: GitHub Actions**. The workflow at `.github/workflows/deploy-pages.yml` deploys `docs/` on pushes to `main`.
+
+If you rename the repository, update the Colab links in the README, notebooks, and `docs/index.html`.
 
 ---
 
