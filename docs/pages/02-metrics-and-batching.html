@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>02. Metrics, Batching & Queuing — AI Inferencing Docs</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <link rel="stylesheet" href="../mkdocs.css" />
+</head>
+<body data-root="../" data-page="step-02">
+  <header class="mk-header">
+    <div class="mk-header-left">
+      <button id="mk-menu-btn" class="mk-menu-btn" type="button">☰ Menu</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-dot"></span>
+        <span>AI Inferencing From Scratch</span>
+      </a>
+    </div>
+    <div class="mk-header-right">
+      <a class="btn small" href="../lab.html">Interactive Lab</a>
+      <a class="btn small primary" href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/02_performance_metrics.ipynb" target="_blank" rel="noopener">Open Colab Notebook</a>
+    </div>
+  </header>
+
+  <div class="mk-shell">
+    <aside id="mk-sidebar" class="mk-sidebar"></aside>
+    <main class="mk-content">
+      <article id="mk-article" class="mk-article">
+
+        <div class="badge-row">
+          <span class="pill">Step 02</span>
+          <span class="pill green">GCP/NVIDIA 02_performance_metrics • Modular Metrics • RitOnchain Open-Loop</span>
+        </div>
+        <h1>02. Performance Metrics, Batching &amp; Open-Loop Queuing</h1>
+        <p><strong>Reference Basis:</strong> Built from Google Cloud &amp; NVIDIA's <code>02_performance_metrics.ipynb</code>, Modular's <em>Key Metrics</em> chapter, and RitOnchain's <em>Open-Loop Load Testing &amp; Little's Law</em>, implemented in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/02_performance_metrics.ipynb" target="_blank" rel="noopener">02_performance_metrics.ipynb</a> and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/moe_and_evals.py" target="_blank" rel="noopener">src/moe_and_evals.py</a>.</p>
+
+        <h2>1. The 5 Production Latency &amp; Throughput Metrics</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Metric</th><th>Definition &amp; Formula</th><th>Primary Driver</th></tr></thead>
+            <tbody>
+              <tr><td><strong>TTFT</strong></td><td>Time from request arrival to token #1 emitted (Queue Wait + Prefill)</td><td>Prompt length <code>S</code> &amp; prefix cache hits</td></tr>
+              <tr><td><strong>TPOT / ITL</strong></td><td>Inter-Token Latency between consecutive decode tokens (ms/tok)</td><td>Model weights + KV reads ÷ HBM BW</td></tr>
+              <tr><td><strong>E2E Latency</strong></td><td><code>TTFT + TPOT × (N_out − 1)</code></td><td>Both Prefill &amp; Decode + output length</td></tr>
+              <tr><td><strong>Throughput</strong></td><td><code>(Batch × 1000) / TPOT_ms</code> aggregate output tokens/sec</td><td>Batch size <code>B</code> raising Arithmetic Intensity</td></tr>
+              <tr><td><strong>Goodput</strong></td><td>Requests/sec that satisfy <em>both</em> <code>TTFT ≤ SLO</code> and <code>TPOT ≤ SLO</code></td><td>Optimal operating point before the Knee</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>2. Static Batching Padding Waste &amp; Left-Padding</h2>
+        <p>In causal language models, batched generation requires <strong>left-padding</strong> (<code>tokenizer.padding_side = "left"</code>) so the final real prompt token of every sequence aligns at column <code>-1</code> to predict token #1. However, rectangular static tensors waste both FLOPs and KV VRAM on <code>PAD</code> positions whenever prompt lengths vary.</p>
+        <p>In Notebook 02, we encode 4 prompts of wildly different lengths and explicitly plot the wasted <code>PAD</code> percentage—motivating <strong>Ragged Tensors</strong> and <strong>Continuous Batching</strong> in Step 05.</p>
+
+        <h2>3. The Throughput-vs-Latency Knee Point</h2>
+        <p>Because batching reuses weights fetched from HBM across <code>B</code> requests simultaneously, increasing <code>B</code> from <code>1 → 2 → 4 → 8 → 16</code> multiplies system throughput almost linearly at first. Eventually, however, compute or KV bandwidth saturates and TPOT spikes past your interactive SLO (e.g., <code>&gt;45 ms/tok</code>)—the <strong>Knee Point</strong>, where <strong>Goodput collapses to 0</strong>.</p>
+<pre class="code-pre"># From Notebook 02: Goodput SLO gating across batch sweep
+slo_ttft, slo_tpot = 250.0, 45.0
+slo_met = (ttft_ms &lt;= slo_ttft) and (tpot_ms &lt;= slo_tpot)
+goodput_req_s = req_per_sec if slo_met else 0.0</pre>
+
+        <h2>4. Closed-Loop vs. Open-Loop Poisson Queuing (Little's Law)</h2>
+        <p>A subtle production trap highlighted in <em>RitOnchain/llm-inference-engineering</em> is relying on <strong>closed-loop</strong> benchmarks (e.g., 8 worker threads waiting for each response before sending the next). If server latency doubles, closed-loop clients automatically halve their arrival rate—hiding queuing collapse!</p>
+        <div class="formula-box">
+          Little's Law: L = λ × W   (In-flight requests = Arrival Rate × Average Latency)<br/>
+          Server Utilization: ρ = λ / μ   (Queue Wait explodes as 1 / (1 − ρ) near ρ → 1.0)
+        </div>
+        <p>Our module <code>src/moe_and_evals.py</code> implements <code>simulate_poisson_queue()</code> to model open-loop exponential inter-arrival times. As observed in our executed local check:</p>
+        <ul>
+          <li>At <code>ρ = 0.30</code>: <code>P50 = 0.0 ms</code>, <code>P99 = 215.2 ms</code>, <code>0</code> KV preemptions</li>
+          <li>At <code>ρ = 0.75</code>: <code>P50 = 66.0 ms</code>, <code>P99 = 392.1 ms</code>, <code>0</code> KV preemptions</li>
+          <li>At <code>ρ = 0.96</code>: <code>P50 = 245.6 ms</code>, <code>P99 = 1050.9 ms</code>, <strong><code>47</code> KV preemptions</strong>!</li>
+        </ul>
+
+        <div id="mk-pager" class="mk-pager"></div>
+      </article>
+    </main>
+    <aside id="mk-toc" class="mk-toc"></aside>
+  </div>
+
+  <script src="../mkdocs-shell.js"></script>
+</body>
+</html>

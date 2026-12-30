@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>06. Serving Engines & Cloud llm-d — AI Inferencing Docs</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <link rel="stylesheet" href="../mkdocs.css" />
+</head>
+<body data-root="../" data-page="step-06">
+  <header class="mk-header">
+    <div class="mk-header-left">
+      <button id="mk-menu-btn" class="mk-menu-btn" type="button">☰ Menu</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-dot"></span>
+        <span>AI Inferencing From Scratch</span>
+      </a>
+    </div>
+    <div class="mk-header-right">
+      <a class="btn small" href="../lab.html">Interactive Lab</a>
+      <a class="btn small primary" href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/06_vllm_end_to_end_serving.ipynb" target="_blank" rel="noopener">Open Colab Notebook</a>
+    </div>
+  </header>
+
+  <div class="mk-shell">
+    <aside id="mk-sidebar" class="mk-sidebar"></aside>
+    <main class="mk-content">
+      <article id="mk-article" class="mk-article">
+
+        <div class="badge-row">
+          <span class="pill">Step 06</span>
+          <span class="pill green">RitOnchain part-2-serving-engines • Google Cloud llm-d • vLLM E2E</span>
+        </div>
+        <h1>06. Production Serving Engines (vLLM, SGLang, TRT-LLM) &amp; Google Cloud <code>llm-d</code></h1>
+        <p><strong>Reference Basis:</strong> Synthesized from RitOnchain's <code>part-2-serving-engines</code> and Google Cloud AI inference engineering blogs (<em>Efficient Frontier</em>, <em>GKE Inference Gateway</em>, <em>llm-d</em>, <em>Prefill-Decode Disaggregation</em>), implemented end-to-end in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/06_vllm_end_to_end_serving.ipynb" target="_blank" rel="noopener">06_vllm_end_to_end_serving.ipynb</a> and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/vllm_e2e_client.py" target="_blank" rel="noopener">src/vllm_e2e_client.py</a>.</p>
+
+        <h2>1. Serving Engines Architecture Comparison</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Subsystem</th><th>vLLM (V1 Architecture)</th><th>SGLang</th><th>TensorRT-LLM</th></tr></thead>
+            <tbody>
+              <tr><td><strong>KV &amp; Prefix Sharing</strong></td><td>PagedAttention + Hash-chained APC</td><td>Paged KV + <strong>RadixAttention</strong> (LRU Radix Tree)</td><td>Paged KV + In-Flight Batching</td></tr>
+              <tr><td><strong>Scheduler &amp; IPC</strong></td><td>ZeroMQ <code>EngineCore</code> + Chunked Prefill default</td><td>Zero-overhead CPU/GPU overlap scheduler</td><td>C++ / Cutlass runtime</td></tr>
+              <tr><td><strong>Constrained Output</strong></td><td>XGrammar / Outlines <code>json_schema</code></td><td>Compressed FSM + Jump-Forward decoding</td><td>Guided logit masking</td></tr>
+              <tr><td><strong>Fused Kernels</strong></td><td>FlashAttention / FlashInfer + <strong>Marlin</strong> + CUDA Graphs</td><td>FlashInfer + Triton / Marlin</td><td>AOT compiled SM-specific Cutlass plugins</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>2. vLLM V0 vs. V1 Architectural Shift</h2>
+        <p>Legacy vLLM V0 ran tokenization, HTTP handling, and scheduling in a shared Python loop—causing CPU overhead to bottleneck fast GPUs. <strong>vLLM V1</strong> moves the persistent scheduler into an isolated <code>EngineCore</code> process communicating over ZeroMQ + shared memory, enabling Chunked Prefill &amp; Prefix Caching by default (~1.7× higher throughput on high-QPS workloads).</p>
+
+        <h2>3. Practical End-to-End vLLM on Google Colab T4</h2>
+        <p>Notebook 06 demonstrates the complete production lifecycle on a free 15 GB Turing T4 GPU:</p>
+        <ul>
+          <li><strong>T4-Specific Flags:</strong> <code>--dtype half</code> (Turing lacks native BF16 tensor cores), <code>--gpu-memory-utilization 0.80</code>, <code>--enable-prefix-caching</code>, <code>--enable-chunked-prefill</code>, <code>--max-num-batched-tokens 512</code>.</li>
+          <li><strong>Live APC Benchmark:</strong> Measures Cold Prefill vs. Warm Prefix Cache Hit on a repeated 1,500+ token RAG context.</li>
+          <li><strong>Structured JSON Decoding:</strong> Uses OpenAI <code>response_format={"type": "json_schema", ...}</code> to enforce strict schema adherence.</li>
+          <li><strong>Concurrency Sweep &amp; Prometheus <code>/metrics</code>:</strong> Runs multi-threaded streaming calls at concurrency <code>1, 4, 8, 16</code> and scrapes <code>vllm:gpu_cache_usage_perc</code>, <code>vllm:prefix_cache_hits</code>, and <code>vllm:num_requests_running</code>.</li>
+        </ul>
+
+        <h2>4. Google Cloud Cluster Scaling: <code>GKE Inference Gateway</code> &amp; Disaggregation</h2>
+        <div class="svg-diagram-wrap" style="margin:0.9rem 0;">
+          <svg viewBox="0 0 720 190" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+            <rect x="14" y="64" width="90" height="54" rx="8" fill="#162033" stroke="#94a3b8"/><text x="59" y="88" fill="#fff" font-size="10.5" font-weight="700" text-anchor="middle">Clients</text><text x="59" y="104" fill="#94a3b8" font-size="9" text-anchor="middle">SSE Stream</text>
+            <rect x="130" y="42" width="166" height="98" rx="8" fill="#162033" stroke="#38bdf8"/><text x="213" y="64" fill="#38bdf8" font-size="10.5" font-weight="700" text-anchor="middle">GKE Inference Gateway</text><text x="213" y="82" fill="#fff" font-size="9.5" text-anchor="middle">llm-d Endpoint Picker</text><text x="213" y="100" fill="#6ee7b7" font-size="9" text-anchor="middle">Prefix-Hash + /metrics KV%</text><text x="213" y="118" fill="#fcd34d" font-size="9" text-anchor="middle">Cuts TTFT 35%–96%</text>
+            <rect x="330" y="18" width="176" height="64" rx="8" fill="#162033" stroke="#f59e0b"/><text x="418" y="40" fill="#fcd34d" font-size="10.5" font-weight="700" text-anchor="middle">Prefill Pool (Compute)</text><text x="418" y="58" fill="#cbd5e1" font-size="9" text-anchor="middle">Chunked Prefill • High MFU</text>
+            <rect x="330" y="108" width="176" height="64" rx="8" fill="#162033" stroke="#10b981"/><text x="418" y="130" fill="#6ee7b7" font-size="10.5" font-weight="700" text-anchor="middle">Decode Pool (Bandwidth)</text><text x="418" y="148" fill="#cbd5e1" font-size="9" text-anchor="middle">Zero Prefill P99 ITL Jitter</text>
+            <rect x="536" y="64" width="170" height="64" rx="8" fill="#064e3b" stroke="#10b981"/><text x="621" y="90" fill="#fff" font-size="10.5" font-weight="700" text-anchor="middle">RDMA / NVLink KV</text><text x="621" y="108" fill="#6ee7b7" font-size="9" text-anchor="middle">NIXL / TPU Sync Transfer</text>
+          </svg>
+        </div>
+        <ul>
+          <li><strong>Cache-Aware Routing:</strong> Blind round-robin load balancers destroy prefix cache hit rates across replicas. <strong>GKE Inference Gateway (<code>llm-d</code>)</strong> routes shared-prefix requests directly to the pod holding warm KV blocks.</li>
+          <li><strong>Prefill-Decode Disaggregation:</strong> Separates compute-bound Prefill workers from bandwidth-bound Decode workers, transferring initial KV blocks over RDMA/NVLink to eliminate cross-phase P99 TPOT jitter.</li>
+        </ul>
+
+        <div id="mk-pager" class="mk-pager"></div>
+      </article>
+    </main>
+    <aside id="mk-toc" class="mk-toc"></aside>
+  </div>
+
+  <script src="../mkdocs-shell.js"></script>
+</body>
+</html>

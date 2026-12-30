@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>03. Formats, PTQ & Marlin Kernels — AI Inferencing Docs</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <link rel="stylesheet" href="../mkdocs.css" />
+</head>
+<body data-root="../" data-page="step-03">
+  <header class="mk-header">
+    <div class="mk-header-left">
+      <button id="mk-menu-btn" class="mk-menu-btn" type="button">☰ Menu</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-dot"></span>
+        <span>AI Inferencing From Scratch</span>
+      </a>
+    </div>
+    <div class="mk-header-right">
+      <a class="btn small" href="../lab.html">Interactive Lab</a>
+      <a class="btn small primary" href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/03_model_formats_and_quantization.ipynb" target="_blank" rel="noopener">Open Colab Notebook</a>
+    </div>
+  </header>
+
+  <div class="mk-shell">
+    <aside id="mk-sidebar" class="mk-sidebar"></aside>
+    <main class="mk-content">
+      <article id="mk-article" class="mk-article">
+
+        <div class="badge-row">
+          <span class="pill">Step 03</span>
+          <span class="pill green">Google Dev Formats Guide • RitOnchain Part 3 (PTQ &amp; Marlin)</span>
+        </div>
+        <h1>03. Model Formats, Quantization &amp; Marlin Kernels</h1>
+        <p><strong>Reference Basis:</strong> Structured from Google Cloud &amp; NVIDIA's <em>Choosing the Right Format for Your AI Model</em> and RitOnchain's <em>Part 3: Quantization &amp; Fused Kernels</em>, implemented in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/03_model_formats_and_quantization.ipynb" target="_blank" rel="noopener">03_model_formats_and_quantization.ipynb</a>.</p>
+
+        <h2>1. AI Inference Format Decision Matrix</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Format</th><th>Internal Layout</th><th>Security</th><th>Target &amp; Why Choose It</th></tr></thead>
+            <tbody>
+              <tr><td><strong>PyTorch <code>.bin</code></strong></td><td>Python <code>pickle</code> bytecode + raw zip</td><td><strong>Unsafe</strong> (RCE via <code>__reduce__</code>)</td><td>Legacy checkpoints only; avoid untrusted weights</td></tr>
+              <tr><td><strong>Safetensors</strong></td><td>8-byte <code>uint64</code> len + UTF-8 JSON header + raw buffers</td><td><strong>Safe</strong> (data-only)</td><td>Default for Hugging Face, PyTorch &amp; vLLM; zero-copy <code>mmap</code> lazy loading</td></tr>
+              <tr><td><strong>ONNX</strong></td><td>Protobuf static computation graph IR</td><td>Safe</td><td>Cross-platform C++/Rust/Edge/CPU via ONNX Runtime</td></tr>
+              <tr><td><strong>GGUF</strong></td><td>Single-file metadata + tensor blocks (K-quants)</td><td>Safe</td><td>Local CPU / Apple Silicon / hybrid GPU via <code>llama.cpp</code> (<code>Q4_K_M</code>)</td></tr>
+              <tr><td><strong>TensorRT-LLM</strong></td><td>AOT hardware-compiled fused CUDA plugins</td><td>Safe</td><td>Peak throughput on fixed NVIDIA GPU clusters (T4/A100/H100)</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>2. Practical Safetensors Binary Inspection &amp; ONNX Export</h2>
+        <p>In Notebook 03, we download <code>model.safetensors</code> for <code>Qwen/Qwen2.5-0.5B-Instruct</code>, unpack the first 8 little-endian bytes to inspect the exact JSON byte offsets, and benchmark zero-copy single-tensor loading with <code>safe_open()</code>. We also export a SwiGLU block to ONNX (<code>opset_version=17, dynamo=False</code>) and verify parity against <code>onnxruntime</code> (<code>max_diff &lt; 1e-4</code>).</p>
+
+        <h2>3. Post-Training Quantization (PTQ): GPTQ, AWQ, NF4, SmoothQuant &amp; FP8</h2>
+        <ul>
+          <li><strong>GPTQ (W4A16):</strong> Minimizes layer-wise reconstruction error <code>||WX − ŴX||²</code> sequentially using inverse Hessian approximations from a calibration set.</li>
+          <li><strong>AWQ (Activation-Aware Weight Quantization):</strong> Observes that ~1% of weight channels tied to large activation magnitudes carry most model sensitivity; scales those salient channels up before 4-bit rounding without mixed-precision hardware complexity.</li>
+          <li><strong>NF4 (NormalFloat 4-bit):</strong> Information-theoretically optimal quantile bins for zero-mean Gaussian weights (used with double quantization in <code>bitsandbytes</code>).</li>
+          <li><strong>SmoothQuant (W8A8):</strong> Activations suffer extreme outlier channels that break naive INT8 scaling. SmoothQuant migrates variance from activations into weights: <code>Y = (X · diag(s)⁻¹)(diag(s) · W)</code>, enabling fast INT8×INT8 Tensor Core GEMMs.</li>
+          <li><strong>FP8 (E4M3 / E5M2):</strong> Native on Hopper H100 &amp; Ada L4—doubles peak Tensor Core TFLOPS (e.g., H100 FP8 = 1,979 TFLOPS) with minimal accuracy loss.</li>
+        </ul>
+
+        <h2>4. Why Naive W4A16 Fails vs. Marlin Fused Dequantization</h2>
+        <div class="admonition warn">
+          <div class="admonition-title">The Dequantization Memory Trap</div>
+          If a naive runtime reads INT4 weights from HBM, writes unpacked FP16 weights back to HBM, and then calls cuBLAS, it moves <strong>more HBM bytes than native FP16</strong>!
+        </div>
+        <p><strong>Marlin kernels</strong> solve this by reordering 4-bit weights offline for Tensor Core fragments, streaming packed INT4 asynchronously into SRAM/registers via <code>cp.async</code>, and unpacking + rescaling directly in registers right before <code>mma.sync</code>—delivering up to <strong>3.8× decode speedup</strong> over FP16.</p>
+
+        <div id="mk-pager" class="mk-pager"></div>
+      </article>
+    </main>
+    <aside id="mk-toc" class="mk-toc"></aside>
+  </div>
+
+  <script src="../mkdocs-shell.js"></script>
+</body>
+</html>

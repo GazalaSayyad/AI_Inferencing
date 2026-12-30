@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>07. Triton, Evals, MoE & SRE Ops — AI Inferencing Docs</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <link rel="stylesheet" href="../mkdocs.css" />
+</head>
+<body data-root="../" data-page="step-07">
+  <header class="mk-header">
+    <div class="mk-header-left">
+      <button id="mk-menu-btn" class="mk-menu-btn" type="button">☰ Menu</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-dot"></span>
+        <span>AI Inferencing From Scratch</span>
+      </a>
+    </div>
+    <div class="mk-header-right">
+      <a class="btn small" href="../lab.html">Interactive Lab</a>
+      <a class="btn small primary" href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/07_kernels_quality_evals_and_moe.ipynb" target="_blank" rel="noopener">Open Colab Notebook</a>
+    </div>
+  </header>
+
+  <div class="mk-shell">
+    <aside id="mk-sidebar" class="mk-sidebar"></aside>
+    <main class="mk-content">
+      <article id="mk-article" class="mk-article">
+
+        <div class="badge-row">
+          <span class="pill">Step 07</span>
+          <span class="pill green">100 Days of Inference • RitOnchain Parts 4–6 • SRE Ops</span>
+        </div>
+        <h1>07. Triton Kernels, Quality Evals, MoE, Parallelism &amp; SRE Operations</h1>
+        <p><strong>Reference Basis:</strong> Synthesized from <em>100 Days of Inference</em> (Philip Kiely's <em>Inference Engineering</em>) and RitOnchain Parts 4–6, implemented in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/07_kernels_quality_evals_and_moe.ipynb" target="_blank" rel="noopener">07_kernels_quality_evals_and_moe.ipynb</a>, <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/moe_and_evals.py" target="_blank" rel="noopener">src/moe_and_evals.py</a>, <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/parallelism_calc.py" target="_blank" rel="noopener">src/parallelism_calc.py</a>, and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/unit_economics.py" target="_blank" rel="noopener">src/unit_economics.py</a>.</p>
+
+        <h2>1. Custom OpenAI Triton Kernel Fusion (<code>@triton.jit</code> RMSNorm)</h2>
+        <p>Unfused PyTorch RMSNorm launches separate GPU kernels for <code>pow(2)</code>, <code>mean</code>, <code>rsqrt</code>, and weight scaling—performing 3+ HBM round-trips. In Notebook 07, our <code>@triton.jit</code> kernel loads an entire row into SRAM registers once, normalizes in FP32, and stores back to HBM in <strong>1 single pass</strong>.</p>
+
+        <h2>2. Quantization Quality Regression Evals (Perplexity &amp; KL-Div)</h2>
+        <p>Production engineering never ships INT4/FP8/INT8-KV on tok/s alone. <code>src/moe_and_evals.py</code> implements <code>compute_perplexity_from_logits()</code> and <code>compute_kl_divergence()</code> to ensure <code>ΔPerplexity &lt; 0.1–0.3</code> and mean logit <code>KL(P_fp16 || P_quant) &lt; 0.02</code>.</p>
+
+        <h2>3. Mixture-of-Experts (MoE) &amp; Distributed Parallelism</h2>
+        <ul>
+          <li><strong>MoE Memory-vs-Compute Trap:</strong> <code>DeepSeek-V3</code> activates 37B params per token (fast compute), yet all 671B weights must fit in GPU HBM! Notebook 07 builds a PyTorch <code>SparseMoELayer</code> showing how skewed Top-K routing creates GPU stragglers during <code>All-to-All</code> dispatch.</li>
+          <li><strong>Tensor Parallelism (TP):</strong> Splits intra-layer weights &amp; KV heads across GPUs; incurs <code>2 × L</code> <strong>AllReduce</strong> collectives per token (requires intra-node NVLink).</li>
+          <li><strong>Pipeline (PP) &amp; Data Parallelism (DP):</strong> PP splits layers across nodes via P2P Send/Recv (watch pipeline bubbles); DP scales horizontally with zero cross-replica collectives behind a cache-aware L7 router.</li>
+        </ul>
+
+        <h2>4. Unit Economics (<code>$/1M Tokens</code>)</h2>
+        <div class="formula-box">
+          $/1M Tokens = (GPU_$/hr × Num_GPUs) ÷ (Goodput_tok/s × Duty_Cycle × 3600) × 1,000,000
+        </div>
+        <p>Using <code>src/unit_economics.py</code>: a Cloud T4 (<code>$0.35/hr</code>) sustaining <code>1,200 tok/s</code> at <code>65%</code> diurnal utilization costs just <strong><code>$0.1246</code> per 1M output tokens</strong>. Doubling Goodput via PagedAttention + Prefix Caching + Quantization cuts serving cost directly in half.</p>
+
+        <h2>5. Multimodal Profiles &amp; SRE Incident Playbooks</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Production Incident / Modality</th><th>Telemetry Signal</th><th>Root Cause &amp; Remediation</th></tr></thead>
+            <tbody>
+              <tr><td><strong>KV Preemption Storm</strong></td><td><code>vllm:num_preemptions_total &gt; 0</code></td><td>Over-admission exhausted PagedKV pool → lower <code>max_num_seqs</code>, enable FP8 KV, add admission control</td></tr>
+              <tr><td><strong>P99 ITL Jitter Spike</strong></td><td><code>time_per_output_token_seconds</code></td><td>Large Prefill blocking Decode → enable Chunked Prefill or Disaggregated Prefill-Decode</td></tr>
+              <tr><td><strong>VLM Image Prefill Spike</strong></td><td>1 HD PDF ≈ 1,500 visual tokens</td><td>Cap image tile resolution &amp; enable Prefix Caching for multi-turn document Q&amp;A</td></tr>
+              <tr><td><strong>Diffusion / Voice Latency</strong></td><td>CFG = 2× batch; Voice &lt; 300ms</td><td>Diffusion: step distillation + FP8 + TeaCache; Voice: streaming VAD + small fast LLM</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div id="mk-pager" class="mk-pager"></div>
+      </article>
+    </main>
+    <aside id="mk-toc" class="mk-toc"></aside>
+  </div>
+
+  <script src="../mkdocs-shell.js"></script>
+</body>
+</html>

@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Interactive Simulators &amp; 38-Term Glossary Lab — AI Inferencing</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="mkdocs.css" />
+</head>
+<body data-root="" data-page="lab">
+  <header class="mk-header">
+    <div class="mk-header-left">
+      <button id="mk-menu-btn" class="mk-menu-btn" type="button">☰ Menu</button>
+      <a class="brand" href="index.html">
+        <span class="brand-dot"></span>
+        <span>AI Inferencing From Scratch</span>
+      </a>
+    </div>
+    <div class="mk-header-right">
+      <a class="btn small" href="index.html">← Docs Home</a>
+      <a class="btn small primary" href="pages/01-foundations.html">Step 01 Docs →</a>
+    </div>
+  </header>
+
+  <div class="mk-shell">
+    <aside id="mk-sidebar" class="mk-sidebar"></aside>
+
+    <main class="mk-content">
+      <article id="mk-article" class="mk-article">
+        <div class="badge-row">
+          <span class="pill">Interactive Calculators &amp; Canvas Charts</span>
+          <span class="pill green">38-Term Searchable Encyclopedia</span>
+        </div>
+        <h1>Interactive Simulators &amp; Technical Glossary Lab</h1>
+        <p>Experiment live with GPU Roofline physics, Knee-Point SLOs, Weight VRAM, KV Cache sizing, PagedAttention blocks, Multi-GPU Parallelism, Unit Economics, and MoE sharding.</p>
+
+        <h2>1. Interactive 5-Stage Pipeline &amp; GPU Roofline</h2>
+        <div class="card" style="margin-bottom:1.25rem;">
+          <h3>5-Stage Inference Pipeline</h3>
+          <div id="pipeline-buttons" class="pipeline-steps"></div>
+          <div id="pipeline-detail" class="pipeline-detail"></div>
+        </div>
+
+        <div class="card" style="margin-bottom:1.25rem;">
+          <h3>GPU Roofline Simulator (T4 vs. RTX 3060 vs. A100)</h3>
+          <div class="controls-bar">
+            <div class="control-group">
+              <label for="roofline-gpu">Target GPU</label>
+              <select id="roofline-gpu">
+                <option value="t4">NVIDIA T4 (Colab Free • 65 TF, 320 GB/s)</option>
+                <option value="rtx3060">NVIDIA RTX 3060 (12GB • 51 TF, 360 GB/s)</option>
+                <option value="a100">NVIDIA A100 (80GB • 312 TF, 2.04 TB/s)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="roofline-prec">Weight Precision</label>
+              <select id="roofline-prec">
+                <option value="2">FP16 / BF16 (2 B/param)</option>
+                <option value="1">INT8 / FP8 (1 B/param)</option>
+                <option value="0.5">INT4 / NF4 (0.5 B/param)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="roofline-batch">Decode Batch Size <strong id="roofline-batch-val">1</strong></label>
+              <input id="roofline-batch" type="range" min="1" max="128" value="1" />
+            </div>
+          </div>
+          <div class="kpi-strip">
+            <div class="kpi"><div class="label">Decode Arithmetic Intensity</div><div id="roofline-ai" class="val">1.0 FLOP/B</div></div>
+            <div class="kpi"><div class="label">Attainable Compute</div><div id="roofline-perf" class="val">0.3 TFLOPS</div></div>
+            <div class="kpi"><div class="label">Bottleneck Regime</div><div id="roofline-regime" class="val warn">Memory-BW Bound</div></div>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="roofline-canvas" width="560" height="260"></canvas>
+          </div>
+        </div>
+
+        <h2>2. Knee-Point &amp; Goodput SLO Simulator</h2>
+        <div class="controls-bar">
+          <div class="control-group">
+            <label for="sim-prompt">Prompt Length <strong id="sim-prompt-val">256 tok</strong></label>
+            <input id="sim-prompt" type="range" min="32" max="2048" step="32" value="256" />
+          </div>
+          <div class="control-group">
+            <label for="sim-batch">Active Batch Size <strong id="sim-batch-val">B = 8</strong></label>
+            <input id="sim-batch" type="range" min="1" max="64" step="1" value="8" />
+          </div>
+          <div class="control-group">
+            <label for="sim-slo-ttft">TTFT SLO Limit <strong id="sim-slo-ttft-val">400 ms</strong></label>
+            <input id="sim-slo-ttft" type="range" min="100" max="2000" step="50" value="400" />
+          </div>
+          <div class="control-group">
+            <label for="sim-slo-tpot">TPOT SLO Limit <strong id="sim-slo-tpot-val">35 ms</strong></label>
+            <input id="sim-slo-tpot" type="range" min="10" max="100" step="5" value="35" />
+          </div>
+        </div>
+        <div class="kpi-strip">
+          <div class="kpi"><div class="label">TTFT</div><div id="kpi-ttft" class="val">--</div></div>
+          <div class="kpi"><div class="label">TPOT / ITL</div><div id="kpi-tpot" class="val">--</div></div>
+          <div class="kpi"><div class="label">Throughput</div><div id="kpi-tput" class="val">--</div></div>
+          <div class="kpi"><div class="label">SLO Goodput</div><div id="kpi-goodput" class="val">--</div></div>
+          <div class="kpi"><div class="label">E2E (64 out)</div><div id="kpi-e2e" class="val">--</div></div>
+        </div>
+        <div class="chart-wrap" style="margin-bottom:1.25rem;">
+          <canvas id="knee-canvas" width="560" height="250"></canvas>
+        </div>
+
+        <h2>3. Model Weights VRAM &amp; KV Cache Calculators</h2>
+        <div class="grid-2" style="margin-bottom:1.25rem;">
+          <div class="card">
+            <h3>Weight VRAM Calculator</h3>
+            <div class="controls-bar">
+              <div class="control-group">
+                <label for="vram-params">Model Scale</label>
+                <select id="vram-params">
+                  <option value="0.5">0.5B</option>
+                  <option value="1.5">1.5B</option>
+                  <option value="3">3B</option>
+                  <option value="7" selected>7B / 8B</option>
+                  <option value="14">14B</option>
+                  <option value="32">32B</option>
+                  <option value="70">70B</option>
+                </select>
+              </div>
+              <div class="control-group">
+                <label for="vram-prec">Precision</label>
+                <select id="vram-prec">
+                  <option value="4">FP32 (4 B)</option>
+                  <option value="2">FP16 / BF16 (2 B)</option>
+                  <option value="1">INT8 / FP8 (1 B)</option>
+                  <option value="0.55" selected>4-bit NF4 / GGUF Q4 (~0.55 B)</option>
+                </select>
+              </div>
+            </div>
+            <div class="kpi-strip">
+              <div class="kpi"><div class="label">Weights</div><div id="vram-weights" class="val">--</div></div>
+              <div class="kpi"><div class="label">Est. Total</div><div id="vram-total" class="val">--</div></div>
+              <div class="kpi"><div class="label">Colab T4 Fit</div><div id="vram-t4" class="val">--</div></div>
+            </div>
+            <div class="chart-wrap"><canvas id="vram-canvas" width="520" height="210"></canvas></div>
+          </div>
+
+          <div class="card">
+            <h3>KV Cache &amp; GQA Calculator</h3>
+            <div class="controls-bar">
+              <div class="control-group">
+                <label for="kv-layers">Layers <strong id="kv-layers-val">32</strong></label>
+                <input id="kv-layers" type="range" min="12" max="80" step="4" value="32" />
+              </div>
+              <div class="control-group">
+                <label for="kv-qheads">Q Heads</label>
+                <select id="kv-qheads"><option value="16">16</option><option value="32" selected>32</option><option value="64">64</option></select>
+              </div>
+              <div class="control-group">
+                <label for="kv-kvheads">KV Heads</label>
+                <select id="kv-kvheads"><option value="32">32 (MHA)</option><option value="8" selected>8 (GQA)</option><option value="2">2 (GQA)</option><option value="1">1 (MQA)</option></select>
+              </div>
+              <div class="control-group">
+                <label for="kv-seq">Context <strong id="kv-seq-val">4096 tok</strong></label>
+                <input id="kv-seq" type="range" min="512" max="16384" step="512" value="4096" />
+              </div>
+              <div class="control-group">
+                <label for="kv-batch">Batch <strong id="kv-batch-val">16</strong></label>
+                <input id="kv-batch" type="range" min="1" max="64" step="1" value="16" />
+              </div>
+              <div class="control-group">
+                <label for="kv-dtype">KV Precision</label>
+                <select id="kv-dtype"><option value="2" selected>FP16 (2 B)</option><option value="1">INT8 (1 B)</option></select>
+              </div>
+            </div>
+            <div class="kpi-strip">
+              <div class="kpi"><div class="label">Selected KV</div><div id="kv-out-gb" class="val good">--</div></div>
+              <div class="kpi"><div class="label">Naive MHA</div><div id="kv-mha-gb" class="val bad">--</div></div>
+              <div class="kpi"><div class="label">Savings</div><div id="kv-ratio" class="val">--</div></div>
+            </div>
+            <div class="chart-wrap"><canvas id="kv-canvas" width="520" height="210"></canvas></div>
+          </div>
+        </div>
+
+        <h2>4. Continuous Batching, PagedAttention &amp; Engine Scaling</h2>
+        <div class="grid-2" style="margin-bottom:1.25rem;">
+          <div class="card">
+            <h3>Static vs. Continuous Batching</h3>
+            <h4 style="font-size:0.86rem;color:#fca5a5;margin-bottom:0.35rem;">Static Batching (38% Wasted Slots)</h4>
+            <div id="sched-static" style="margin-bottom:1rem;"></div>
+            <h4 style="font-size:0.86rem;color:#6ee7b7;margin-bottom:0.35rem;">Continuous Batching (0% Idle Slots)</h4>
+            <div id="sched-cont"></div>
+          </div>
+          <div class="card">
+            <h3>Interactive PagedAttention + Prefix Cache Pool</h3>
+            <p id="paged-status" style="margin-bottom:0.6rem;"></p>
+            <div style="display:flex;flex-wrap:wrap;gap:0.45rem;">
+              <button id="btn-add-a" class="btn small">+16 tok to Req A</button>
+              <button id="btn-add-c" class="btn small">+16 tok to Req C</button>
+              <button id="btn-free-b" class="btn small">Finish &amp; Free Req B</button>
+              <button id="btn-reset-kv" class="btn small">Reset Pool</button>
+            </div>
+            <div id="paged-block-grid" class="block-grid"></div>
+          </div>
+        </div>
+        <div class="chart-wrap" style="margin-bottom:1.25rem;">
+          <canvas id="ladder-canvas" width="900" height="250"></canvas>
+        </div>
+
+        <h2>5. vLLM Code, Google Cloud llm-d, Parallelism, MoE &amp; Economics</h2>
+        <div class="grid-2" style="margin-bottom:1.25rem;">
+          <div class="card">
+            <h3>vLLM Code &amp; Observability</h3>
+            <div id="vllm-code-tabs" class="pipeline-steps"></div>
+            <pre id="vllm-code-pre" class="code-pre"></pre>
+          </div>
+          <div class="card">
+            <h3>Google Cloud Serving Evolution</h3>
+            <div id="cloud-arch-buttons" class="pipeline-steps"></div>
+            <div id="cloud-arch-detail" class="arch-box"></div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:1.25rem;">
+          <h3>Multi-GPU Parallelism &amp; Sharding Calculator</h3>
+          <div class="controls-bar">
+            <div class="control-group"><label for="par-model">Model</label><select id="par-model"><option value="7|32">7B/8B (32L)</option><option value="32|64">32B (64L)</option><option value="70|80" selected>70B (80L)</option><option value="405|126">405B (126L)</option></select></div>
+            <div class="control-group"><label for="par-prec">Precision</label><select id="par-prec"><option value="2" selected>FP16 (2 B)</option><option value="1">FP8 (1 B)</option><option value="0.55">4-bit (~0.55 B)</option></select></div>
+            <div class="control-group"><label for="par-tp">TP</label><select id="par-tp"><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8" selected>8</option></select></div>
+            <div class="control-group"><label for="par-pp">PP</label><select id="par-pp"><option value="1" selected>1</option><option value="2">2</option><option value="4">4</option></select></div>
+            <div class="control-group"><label for="par-dp">DP</label><select id="par-dp"><option value="1" selected>1</option><option value="2">2</option><option value="4">4</option></select></div>
+          </div>
+          <div class="kpi-strip">
+            <div class="kpi"><div class="label">Total GPUs</div><div id="par-gpus" class="val">--</div></div>
+            <div class="kpi"><div class="label">VRAM / GPU</div><div id="par-vram" class="val">--</div></div>
+            <div class="kpi"><div class="label">Collectives / Tok</div><div id="par-comm" class="val">--</div></div>
+          </div>
+          <div id="par-advice" class="formula-box" style="margin:0;"></div>
+        </div>
+
+        <div class="grid-2" style="margin-bottom:1.25rem;">
+          <div class="card">
+            <h3>Unit Economics ($/1M Tokens)</h3>
+            <div class="controls-bar">
+              <div class="control-group"><label for="eco-gpu">GPU Price</label><select id="eco-gpu"><option value="0.35">T4 ($0.35/hr)</option><option value="0.75">L4 ($0.75/hr)</option><option value="2.20" selected>A100 ($2.20/hr)</option><option value="3.50">H100 ($3.50/hr)</option><option value="4.50">H200 ($4.50/hr)</option></select></div>
+              <div class="control-group"><label for="eco-gpus">GPUs <strong id="eco-gpus-val">1</strong></label><input id="eco-gpus" type="range" min="1" max="8" step="1" value="1" /></div>
+              <div class="control-group"><label for="eco-tps">Goodput <strong id="eco-tps-val">1200 tok/s</strong></label><input id="eco-tps" type="range" min="100" max="6000" step="100" value="1200" /></div>
+              <div class="control-group"><label for="eco-util">Duty Cycle <strong id="eco-util-val">65%</strong></label><input id="eco-util" type="range" min="20" max="95" step="5" value="65" /></div>
+            </div>
+            <div class="kpi-strip">
+              <div class="kpi"><div class="label">Optimized $/1M</div><div id="eco-cpm" class="val good">--</div></div>
+              <div class="kpi"><div class="label">Naive $/1M</div><div id="eco-naive-cpm" class="val bad">--</div></div>
+              <div class="kpi"><div class="label">Tokens / $</div><div id="eco-tpd" class="val">--</div></div>
+            </div>
+            <div class="chart-wrap"><canvas id="eco-canvas" width="520" height="190"></canvas></div>
+          </div>
+
+          <div class="card">
+            <h3>MoE Calculator &amp; SSE Lifecycle</h3>
+            <div class="controls-bar">
+              <div class="control-group"><label for="moe-model">MoE Model</label><select id="moe-model"><option value="46.7|12.9|8|2">Mixtral-8x7B</option><option value="57.4|14.3|64|8">Qwen2.5-MoE-57B</option><option value="671|37|256|8" selected>DeepSeek-V3</option></select></div>
+              <div class="control-group"><label for="moe-prec">Precision</label><select id="moe-prec"><option value="2">BF16 (2 B)</option><option value="1" selected>FP8 (1 B)</option><option value="0.55">4-bit (~0.55 B)</option></select></div>
+              <div class="control-group"><label for="moe-gpus">EP×TP <strong id="moe-gpus-val">8 GPUs</strong></label><input id="moe-gpus" type="range" min="1" max="32" step="1" value="8" /></div>
+            </div>
+            <div class="kpi-strip">
+              <div class="kpi"><div class="label">Total Weights</div><div id="moe-total-gb" class="val warn">--</div></div>
+              <div class="kpi"><div class="label">Weights / GPU</div><div id="moe-per-gpu" class="val good">--</div></div>
+              <div class="kpi"><div class="label">Sparsity</div><div id="moe-sparsity" class="val">--</div></div>
+            </div>
+            <div id="sse-buttons" class="pipeline-steps"></div>
+            <div id="sse-detail" class="arch-box"></div>
+          </div>
+        </div>
+
+        <h2>6. Searchable 38-Term Deep Technical Glossary</h2>
+        <div class="search-bar">
+          <input id="glossary-search" class="search-input" type="search" placeholder="Search terms (e.g., SmoothQuant, PagedAttention, llm-d, Marlin, Triton, MBU)..." />
+          <div id="glossary-filters" class="filter-pills"></div>
+        </div>
+        <p id="glossary-count" style="color:var(--text-muted);font-size:0.86rem;margin-bottom:0.85rem;"></p>
+        <div id="glossary-grid" class="glossary-grid"></div>
+
+        <div id="mk-pager" class="mk-pager"></div>
+      </article>
+    </main>
+
+    <aside id="mk-toc" class="mk-toc"></aside>
+  </div>
+
+  <script src="mkdocs-shell.js"></script>
+  <script src="glossary.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>04. KV Cache, FlashAttn & SpecDec — AI Inferencing Docs</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <link rel="stylesheet" href="../mkdocs.css" />
+</head>
+<body data-root="../" data-page="step-04">
+  <header class="mk-header">
+    <div class="mk-header-left">
+      <button id="mk-menu-btn" class="mk-menu-btn" type="button">☰ Menu</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-dot"></span>
+        <span>AI Inferencing From Scratch</span>
+      </a>
+    </div>
+    <div class="mk-header-right">
+      <a class="btn small" href="../lab.html">Interactive Lab</a>
+      <a class="btn small primary" href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/04_kv_cache_and_optimizations.ipynb" target="_blank" rel="noopener">Open Colab Notebook</a>
+    </div>
+  </header>
+
+  <div class="mk-shell">
+    <aside id="mk-sidebar" class="mk-sidebar"></aside>
+    <main class="mk-content">
+      <article id="mk-article" class="mk-article">
+
+        <div class="badge-row">
+          <span class="pill">Step 04</span>
+          <span class="pill green">Outcome School • Modular KV Cache Handbook</span>
+        </div>
+        <h1>04. KV Cache, FlashAttention &amp; Speculative Decoding</h1>
+        <p><strong>Reference Basis:</strong> Directly implements the optimization pillars from Outcome School's <em>LLM Inference Optimization</em> and Modular's <em>KV Cache</em> deep dive inside <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/04_kv_cache_and_optimizations.ipynb" target="_blank" rel="noopener">04_kv_cache_and_optimizations.ipynb</a>.</p>
+
+        <h2>1. KV Caching: Eliminating <code>O(N²)</code> Recomputation</h2>
+        <p>In causal self-attention, token <code>t</code> only needs its own Query vector <code>q_t</code> dotted against all previous Keys <code>K_1..t</code> and Values <code>V_1..t</code>. Without caching, generating <code>N</code> tokens recomputes Keys and Values for every prior prefix token at every step (<code>1 + 2 + ... + N = O(N²)</code> work). Storing past K and V reduces each step to computing 1 new K/V pair and appending it.</p>
+        <div class="formula-box">
+          KV Cache VRAM (Bytes) = 2 × L × n_kv_heads × d_head × S × B × bytes_per_element<br/>
+          Example (Llama-3-8B: L=32, GQA=8 KV heads, d=128, S=4096, B=16, FP16=2B) = 8.59 GB
+        </div>
+
+        <h2>2. Attention Variants: MHA vs. MQA vs. GQA vs. MLA</h2>
+        <ul>
+          <li><strong>MHA (Multi-Head Attention):</strong> <code>n_kv_heads == n_q_heads</code> (1:1). Highest KV memory footprint.</li>
+          <li><strong>MQA (Multi-Query Attention):</strong> <code>n_kv_heads == 1</code>. Tiny KV cache (32× smaller), slight quality drop.</li>
+          <li><strong>GQA (Grouped-Query Attention):</strong> Groups 4–7 Q heads per KV head (Llama-3, Qwen2.5). Best quality/VRAM balance.</li>
+          <li><strong>MLA (Multi-Head Latent Attention — DeepSeek):</strong> Compresses K and V into a shared low-rank latent vector cached in HBM, absorbing up-projection matrices into Q/O weights via matrix associativity.</li>
+        </ul>
+
+        <h2>3. FlashAttention: IO-Aware SRAM Tiling</h2>
+        <p>Standard attention computes <code>S = QKᵀ</code> of shape <code>[B, H, N, N]</code>, writes it to slow HBM, reads it back for softmax, writes <code>P</code> to HBM, and reads it back to multiply by <code>V</code>. <strong>FlashAttention</strong> tiles small blocks of <code>Q, K, V</code> into fast on-chip SRAM and maintains running <strong>online softmax</strong> statistics <code>(m(x), l(x))</code>, reducing HBM attention traffic from <code>O(N²)</code> to <code>O(N)</code>.</p>
+        <p>Notebook 04 benchmarks naive materialized attention vs. PyTorch <code>F.scaled_dot_product_attention(..., is_causal=True)</code> across context lengths <code>256 → 4096</code>.</p>
+
+        <h2>4. KV Cache Compression (INT8/FP8 &amp; Eviction)</h2>
+        <p>Using symmetric per-token INT8 quantization (<code>scale = max(|x|) / 127</code>) immediately halves KV VRAM with <code>&lt;1%</code> reconstruction error (verified in both Notebook 04—supporting <code>transformers 5.x</code> <code>Cache.layers[0].keys</code> as well as <code>4.x</code>—and <code>tests/test_e2e_local.py</code>). At extreme context lengths, eviction policies like <strong>StreamingLLM</strong> retain initial "attention sink" tokens plus a sliding window, while <strong>H2O</strong> preserves Heavy-Hitter tokens.</p>
+
+        <h2>5. Speculative Decoding (Exact Lossless Acceleration)</h2>
+        <p>Because Decode is memory-bandwidth-bound, verifying <code>γ + 1</code> candidate tokens in one parallel forward pass costs roughly the <em>same wall time</em> as generating 1 token! Notebook 04 implements <strong>Prompt-Lookup (N-gram) Speculative Decoding</strong> from scratch—matching vLLM's zero-VRAM drafter—and explains <strong>Draft-Target</strong>, <strong>Medusa</strong> (parallel MLP heads), and <strong>EAGLE</strong> (feature-level autoregressive drafting), all mathematically preserving the exact target distribution via rejection sampling.</p>
+
+        <div id="mk-pager" class="mk-pager"></div>
+      </article>
+    </main>
+    <aside id="mk-toc" class="mk-toc"></aside>
+  </div>
+
+  <script src="../mkdocs-shell.js"></script>
+</body>
+</html>

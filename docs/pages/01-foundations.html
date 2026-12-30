@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>01. Foundations & Roofline Physics — AI Inferencing Docs</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <link rel="stylesheet" href="../mkdocs.css" />
+</head>
+<body data-root="../" data-page="step-01">
+  <header class="mk-header">
+    <div class="mk-header-left">
+      <button id="mk-menu-btn" class="mk-menu-btn" type="button">☰ Menu</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-dot"></span>
+        <span>AI Inferencing From Scratch</span>
+      </a>
+    </div>
+    <div class="mk-header-right">
+      <a class="btn small" href="../lab.html">Interactive Lab</a>
+      <a class="btn small primary" href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/01_foundations_of_inference.ipynb" target="_blank" rel="noopener">Open Colab Notebook</a>
+    </div>
+  </header>
+
+  <div class="mk-shell">
+    <aside id="mk-sidebar" class="mk-sidebar"></aside>
+    <main class="mk-content">
+      <article id="mk-article" class="mk-article">
+
+        <div class="badge-row">
+          <span class="pill">Step 01</span>
+          <span class="pill green">GCP/NVIDIA Pathway • Modular Handbook • RitOnchain Part 1</span>
+        </div>
+        <h1>01. Foundations of AI &amp; LLM Inference Physics</h1>
+        <p><strong>Reference Basis:</strong> Synthesized from Google Cloud &amp; NVIDIA's <code>01_foundations_of_inference.ipynb</code>, Modular's <em>What is LLM Inference?</em>, and RitOnchain's <em>Part 1: Inference Physics</em>, implemented hands-on in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/01_foundations_of_inference.ipynb" target="_blank" rel="noopener">01_foundations_of_inference.ipynb</a>.</p>
+
+        <h2>1. Training vs. Inference: Why Everything Changes</h2>
+        <p>During training, GPUs process huge mini-batches of fixed-length sequences to maximize parameter-update throughput. During inference, we disable gradient tracking (<code>torch.inference_mode()</code>) and serve live user requests where <strong>latency</strong> and <strong>cost per token</strong> dominate.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Dimension</th><th>Training</th><th>Inference</th></tr></thead>
+            <tbody>
+              <tr><td><strong>VRAM State</strong></td><td>Weights + Gradients + AdamW states (~16 B/param) + Activations</td><td>Weights + dynamic KV Cache (0 gradients, 0 optimizer states)</td></tr>
+              <tr><td><strong>Execution</strong></td><td>Forward + Backward pass across full sequence</td><td>Forward pass only: parallel <strong>Prefill</strong> + sequential <strong>Decode</strong></td></tr>
+              <tr><td><strong>Hardware Bottleneck</strong></td><td>Compute-Bound (Tensor Core TFLOPS)</td><td>Prefill = Compute-Bound; Decode = <strong>Memory-Bandwidth-Bound</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>2. Anatomy of Our Open-Source Model (<code>Qwen/Qwen2.5-0.5B-Instruct</code>)</h2>
+        <p>Following the open-source, zero-token-gate requirement for Google Colab free tier, Notebook 01 loads <code>Qwen/Qwen2.5-0.5B-Instruct</code> (~494M parameters, ~942 MB in FP16) and inspects its modern Transformer components:</p>
+        <ul>
+          <li><strong>RMSNorm:</strong> Normalizes activations using root-mean-square without subtracting the mean—saving reduction ops and kernel memory traffic.</li>
+          <li><strong>RoPE (Rotary Position Embeddings):</strong> Encodes relative token positions directly by rotating Q and K vectors in 2D subspaces.</li>
+          <li><strong>SwiGLU MLP:</strong> Uses <code>down_proj(silu(gate_proj(x)) * up_proj(x))</code> (3 linear projections instead of 2) for stronger expressivity.</li>
+          <li><strong>GQA (Grouped-Query Attention):</strong> 14 Query heads share <strong>2 Key/Value heads</strong> (7:1 ratio), shrinking KV cache VRAM by 7× vs. standard MHA.</li>
+        </ul>
+
+        <h2>3. The 5-Stage Inference Pipeline (Built Without <code>.generate()</code>)</h2>
+        <p>In <code>01_foundations_of_inference.ipynb</code>, we deliberately avoid hiding behind Hugging Face <code>model.generate()</code> and write the exact autoregressive loop from scratch:</p>
+        <div class="svg-diagram-wrap" style="margin:0.9rem 0;">
+          <svg viewBox="0 0 720 120" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+            <rect x="10" y="30" width="115" height="56" rx="8" fill="#162033" stroke="#38bdf8"/><text x="67" y="54" fill="#fff" font-size="10.5" font-weight="700" text-anchor="middle">1. Tokenizer</text><text x="67" y="70" fill="#94a3b8" font-size="9" text-anchor="middle">Chat Template → IDs</text>
+            <rect x="150" y="30" width="130" height="56" rx="8" fill="#162033" stroke="#38bdf8"/><text x="215" y="54" fill="#fff" font-size="10.5" font-weight="700" text-anchor="middle">2. Forward Pass</text><text x="215" y="70" fill="#6ee7b7" font-size="9" text-anchor="middle">Logits + KV Cache</text>
+            <rect x="305" y="30" width="130" height="56" rx="8" fill="#162033" stroke="#f59e0b"/><text x="370" y="54" fill="#fff" font-size="10.5" font-weight="700" text-anchor="middle">3. Sampling</text><text x="370" y="70" fill="#fcd34d" font-size="9" text-anchor="middle">Greedy / Top-k / Top-p</text>
+            <rect x="460" y="30" width="115" height="56" rx="8" fill="#162033" stroke="#10b981"/><text x="517" y="54" fill="#fff" font-size="10.5" font-weight="700" text-anchor="middle">4. Loop / EOS</text><text x="517" y="70" fill="#94a3b8" font-size="9" text-anchor="middle">Feed token t back</text>
+            <rect x="600" y="30" width="110" height="56" rx="8" fill="#064e3b" stroke="#10b981"/><text x="655" y="54" fill="#fff" font-size="10.5" font-weight="700" text-anchor="middle">5. Detokenize</text><text x="655" y="70" fill="#6ee7b7" font-size="9" text-anchor="middle">Stream text</text>
+          </svg>
+        </div>
+<pre class="code-pre">with torch.inference_mode():
+    for step in range(max_new_tokens):
+        outputs = model(input_ids=next_input, past_key_values=past_key_values, use_cache=True)
+        logits = outputs.logits[:, -1, :].squeeze(0)   # [vocab_size]
+        past_key_values = outputs.past_key_values
+        next_id = sample_next_token(logits, temperature=temperature, top_k=50, top_p=0.9)
+        if next_id == tokenizer.eos_token_id:
+            break
+        next_input = torch.tensor([[next_id]], device=device)</pre>
+
+        <h2>4. Prefill vs. Decode &amp; The Roofline Model</h2>
+        <p>Every GPU has a hardware <strong>Ridge Point</strong> separating memory-bandwidth-bound kernels from compute-bound kernels:</p>
+        <div class="formula-box">
+          Ridge Point = Peak Compute (FLOP/s) ÷ HBM Memory Bandwidth (Bytes/s)<br/>
+          NVIDIA T4 (FP16): 65 TFLOPS ÷ 320 GB/s = 203 FLOPs / Byte<br/>
+          Decode Arithmetic Intensity (Batch B, FP16 = 2 B/param) ≈ (2 × B) ÷ 2 = B FLOPs / Byte
+        </div>
+        <ul>
+          <li><strong>Step 0 (Prefill):</strong> Ingests all <code>S</code> prompt tokens in one parallel matrix multiply (<code>I ≈ S</code>). On long prompts, <code>S &gt; 203</code>, saturating Tensor Cores (**Compute-Bound**, optimize <strong>MFU</strong>).</li>
+          <li><strong>Steps 1..N (Decode):</strong> Feeds <code>1</code> token per request. At <code>B=1</code>, arithmetic intensity is <code>~1 FLOP/Byte</code>—over <strong>200× below</strong> the T4 Ridge Point! Tensor Cores sit 99% idle waiting on HBM weight reads (**Memory-Bandwidth-Bound**, optimize <strong>MBU</strong>).</li>
+        </ul>
+        <div class="admonition">
+          <div class="admonition-title">Practical Implementation Check</div>
+          In Notebook 01, we benchmark CPU (FP32) vs. T4 GPU (FP16), sweep short (~25 tok), medium (~120 tok), and long (~350 tok) prompts to observe Prefill scaling linearly while per-token Decode stays flat, and plot the exact NVIDIA T4 Roofline curve.
+        </div>
+
+        <div id="mk-pager" class="mk-pager"></div>
+      </article>
+    </main>
+    <aside id="mk-toc" class="mk-toc"></aside>
+  </div>
+
+  <script src="../mkdocs-shell.js"></script>
+</body>
+</html>

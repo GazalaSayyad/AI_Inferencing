@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>05. From-Scratch Inference Engine — AI Inferencing Docs</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <link rel="stylesheet" href="../mkdocs.css" />
+</head>
+<body data-root="../" data-page="step-05">
+  <header class="mk-header">
+    <div class="mk-header-left">
+      <button id="mk-menu-btn" class="mk-menu-btn" type="button">☰ Menu</button>
+      <a class="brand" href="../index.html">
+        <span class="brand-dot"></span>
+        <span>AI Inferencing From Scratch</span>
+      </a>
+    </div>
+    <div class="mk-header-right">
+      <a class="btn small" href="../lab.html">Interactive Lab</a>
+      <a class="btn small primary" href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/05_from_scratch_inference_engine.ipynb" target="_blank" rel="noopener">Open Colab Notebook</a>
+    </div>
+  </header>
+
+  <div class="mk-shell">
+    <aside id="mk-sidebar" class="mk-sidebar"></aside>
+    <main class="mk-content">
+      <article id="mk-article" class="mk-article">
+
+        <div class="badge-row">
+          <span class="pill">Step 05</span>
+          <span class="pill green">Eason Huang (150 → 2,143 tok/s) • Outcome School • src/mini_engine.py</span>
+        </div>
+        <h1>05. Building a High-Throughput LLM Inference Engine From Scratch</h1>
+        <p><strong>Reference Basis:</strong> Structured directly around Eason Huang's 10-step engine progression (<em>Qwen3-0.6B on RTX 3060: 150 → 2,143 tok/s</em>) and Outcome School's PagedAttention &amp; Continuous Batching deep dives, implemented cleanly in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/05_from_scratch_inference_engine.ipynb" target="_blank" rel="noopener">05_from_scratch_inference_engine.ipynb</a> and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/mini_engine.py" target="_blank" rel="noopener">src/mini_engine.py</a>.</p>
+
+        <h2>1. The 7-Stage Engine Optimization Ladder</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Stage</th><th>Bottleneck Eliminated</th><th>Mechanism Implemented</th><th>Ref. Throughput</th></tr></thead>
+            <tbody>
+              <tr><td><strong>1. Static Batching</strong></td><td>Batch=1 memory wall</td><td>Fixed rectangular left-padded batches</td><td>150 tok/s</td></tr>
+              <tr><td><strong>2. KV Caching</strong></td><td><code>O(N²)</code> recomputation</td><td>Cache K/V per layer across steps</td><td>420 tok/s</td></tr>
+              <tr><td><strong>3. Continuous Batching</strong></td><td>Head-of-line blocking &amp; EOS stalls</td><td>Iteration-level slot eviction &amp; backfill</td><td>890 tok/s</td></tr>
+              <tr><td><strong>4. Chunked Prefill</strong></td><td>Prefill-induced Decode ITL spikes</td><td>Cap <code>max_num_batched_tokens</code> per step</td><td>1,120 tok/s</td></tr>
+              <tr><td><strong>5. FlashAttn + Ragged</strong></td><td>PAD token FLOPs &amp; <code>O(N²)</code> HBM</td><td>Varlen packed tensors + SDPA SRAM tiling</td><td>1,480 tok/s</td></tr>
+              <tr><td><strong>6. Paged KV + Prefix Cache</strong></td><td>Contiguous VRAM fragmentation (60–80% waste)</td><td>16-tok physical blocks + SHA-256 hash reuse</td><td>1,790 tok/s</td></tr>
+              <tr><td><strong>7. CUDA Graphs + Compile</strong></td><td>Python CPU dispatch overhead</td><td><code>torch.compile(..., mode="reduce-overhead")</code></td><td><strong>2,143 tok/s</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>2. Continuous Batching + Chunked Prefill (<code>ContinuousScheduler</code>)</h2>
+        <p>In <code>src/mini_engine.py</code>, <code>ContinuousScheduler.step_plan()</code> executes four strict phases every iteration:</p>
+        <ol>
+          <li><strong>Evict &amp; Free:</strong> Any request reaching <code>EOS</code> or <code>max_new_tokens</code> immediately frees its physical KV blocks back to <code>PagedKVPool</code>.</li>
+          <li><strong>Admit &amp; Match Prefix:</strong> Waiting requests enter open slots up to <code>max_batch_reqs</code>, checking <code>PrefixCacheManager.match_prefix()</code> first.</li>
+          <li><strong>Decode Priority:</strong> Every prefilled active request is allocated <code>1</code> token from <code>token_budget</code> first—protecting streaming TPOT/ITL!</li>
+          <li><strong>Chunked Prefill Remainder:</strong> Remaining <code>max_num_batched_tokens</code> budget is sliced into prefill chunks (<code>min(req.remaining_prefill, token_budget)</code>) so giant prompts never stall active users.</li>
+        </ol>
+
+        <h2>3. PagedAttention (<code>PagedKVPool</code>) &amp; Fragmentation Elimination</h2>
+        <p>Instead of pre-allocating <code>[B, max_model_len, H, D]</code> contiguously, <code>PagedKVPool</code> allocates a single physical pool <code>[num_layers, num_blocks, block_size, num_kv_heads, head_dim]</code> and maintains per-request <code>block_table: List[int]</code> with reference counts (<code>ref_counts</code>) for Copy-on-Write / Prefix Sharing.</p>
+<pre class="code-pre"># From src/mini_engine.py: non-contiguous virtual-to-physical block allocation
+def ensure_blocks_for_tokens(self, req: EngineRequest, target_token_count: int) -&gt; int:
+    needed_blocks = (target_token_count + self.block_size - 1) // self.block_size
+    added = 0
+    while len(req.block_table) &lt; needed_blocks:
+        req.block_table.append(self.allocate_block())
+        added += 1
+    return added</pre>
+
+        <h2>4. Hash-Chained Automatic Prefix Caching (<code>PrefixCacheManager</code>)</h2>
+        <p>Each full 16-token block is keyed by <code>sha256(f"{parent_hash}:{token_chunk}")</code>. Chaining <code>parent_hash</code> ensures a block matches <em>only</em> when the entire preceding prefix is identical—allowing multiple requests sharing a 1,000-token system prompt to retain identical physical blocks (<code>pool.retain_block(blk_id)</code>) and skip Prefill in <code>O(1)</code>!</p>
+
+        <div id="mk-pager" class="mk-pager"></div>
+      </article>
+    </main>
+    <aside id="mk-toc" class="mk-toc"></aside>
+  </div>
+
+  <script src="../mkdocs-shell.js"></script>
+</body>
+</html>
