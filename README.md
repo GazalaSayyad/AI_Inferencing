@@ -21,9 +21,11 @@ flowchart LR
 
 ---
 
-## Step-by-Step Google Colab Notebooks (Free T4 GPU / CPU)
+## Step-by-Step Google Colab Notebooks (Free T4 GPU)
 
 All notebooks use ungated open-source models (default: `Qwen/Qwen2.5-0.5B-Instruct`)—no Hugging Face access token required.
+
+**Run and save GPU results:** Each notebook requests a Colab T4 GPU and checks for CUDA before running its GPU benchmarks. In Colab, choose **Runtime → Change runtime type → T4 GPU**, reconnect or restart the session, and run all cells from the top. Confirm the setup output reports the actual GPU (for example, `Tesla T4`). CPU baselines, file-format inspection, Python simulations, and plotting are intentionally CPU-side and are labeled in the notebooks. After a successful run, download the executed `.ipynb` and commit it to `notebooks/` so GitHub displays the saved outputs.
 
 | Step | Notebook | Topics & Visualizations | Colab |
 |---|---|---|---|
