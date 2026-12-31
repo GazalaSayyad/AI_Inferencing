@@ -29,17 +29,27 @@
 
         <div class="badge-row">
           <span class="pill">Step 01</span>
-          <span class="pill green">GCP/NVIDIA Pathway • Modular Handbook • RitOnchain Part 1</span>
+          <span class="pill green">Beginner Foundations • T4 GPU</span>
         </div>
         <h1>01. Foundations of AI &amp; LLM Inference Physics</h1>
         <p>
-          <strong>Reference Basis:</strong> Synthesized from
-          <a href="https://github.com/google-nvidia-learn/paths/tree/main/INFERENCE" target="_blank" rel="noopener">Google Cloud &amp; NVIDIA's <em>Foundations of Inference</em></a>,
-          <a href="https://www.modular.com/llm-inference-handbook" target="_blank" rel="noopener">Modular's <em>LLM Inference Handbook</em></a>, and
-          <a href="https://github.com/RitOnchain/llm-inference-engineering" target="_blank" rel="noopener">RitOnchain's <em>Part 1: Inference Physics</em></a>,
-          implemented hands-on in
+          Build the mental model first, then implement the mechanics hands-on in
           <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/01_foundations_of_inference.ipynb" target="_blank" rel="noopener">01_foundations_of_inference.ipynb</a>.
         </p>
+
+        <section class="card">
+          <h2>Start from zero: how one prompt becomes generated text</h2>
+          <p>Keep these four things separate: <strong>weights</strong> are learned numbers, <strong>token IDs</strong> are integer labels for text pieces, <strong>activations</strong> are temporary vectors computed for this request, and the <strong>KV cache</strong> stores attention information from earlier tokens.</p>
+          <ol>
+            <li><strong>Tokenize:</strong> split a prompt into pieces and map each piece to an integer. A token can be a whole word, part of a word, punctuation, or whitespace.</li>
+            <li><strong>Embed:</strong> use each integer to look up a vector, a short ordered list of numbers. A transformer layer multiplies and combines these vectors using learned weight matrices.</li>
+            <li><strong>Prefill:</strong> process all prompt tokens and build their per-layer Keys and Values. The final prompt position produces scores, called <em>logits</em>, for the next token.</li>
+            <li><strong>Select:</strong> turn scores into a next-token choice. Greedy decoding chooses the largest score; sampling can choose another token according to its probability.</li>
+            <li><strong>Decode again:</strong> append the chosen token, process that new token using the saved KV cache, and repeat until a stop token or output limit is reached.</li>
+          </ol>
+          <div class="formula-box">Tiny math example: for row vector <code>x = [1, 2]</code> and weight matrix <code>W = [[1, 0], [0, 2]]</code>, the projection is <code>xW = [1, 4]</code>. A real model uses much larger vectors and matrices. If its next-token logits are <code>[2, 1, 0]</code>, softmax turns them into probabilities of about <code>[0.665, 0.245, 0.090]</code>; greedy decoding picks the first token. The model then appends it and predicts again.</div>
+          <p>In this tutorial, Notebook 01 lets you inspect the token-to-token loop directly. Try changing the prompt, then compare how its token count affects prefill work.</p>
+        </section>
 
         <h2>1. Training vs. Inference: Why Everything Changes</h2>
         <p>
@@ -58,6 +68,21 @@
             </tbody>
           </table>
         </div>
+
+        <h3>Where alignment fits in the model lifecycle</h3>
+        <p>Inference uses a model; training and weight-based fine-tuning can change its weights. A useful lifecycle is <strong>pretraining → instruction tuning or alignment → evaluation → deployment → inference</strong>.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Idea</th><th>Beginner explanation</th><th>When it happens</th></tr></thead>
+            <tbody>
+              <tr><td><strong>RLHF</strong></td><td>People compare answers; a reward model learns which answers people prefer, and a policy is optimized against that signal.</td><td>Training, before serving</td></tr>
+              <tr><td><strong>RLAIF / Constitutional AI</strong></td><td>AI feedback or written principles help critique and improve responses; evaluate the feedback for bias and mistakes.</td><td>Training and alignment</td></tr>
+              <tr><td><strong>DPO</strong></td><td>Train directly from preferred and rejected answer pairs, without a separate reward-model rollout loop.</td><td>Preference fine-tuning</td></tr>
+              <tr><td><strong>GRPO</strong></td><td>Compare rewards for a group of sampled answers and use their relative scores to guide policy updates.</td><td>Reinforcement fine-tuning</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><strong>Check your understanding:</strong> If a deployed endpoint answers a request, is it doing RLHF? No. Inference runs a forward pass with the current weights; it does not update them.</p>
 
         <h2>2. Anatomy of Our Open-Source Model (<code>Qwen/Qwen2.5-0.5B-Instruct</code>)</h2>
         <p>
@@ -104,7 +129,23 @@
         past_key_values = outputs.past_key_values
         next_id = sample_next_token(outputs.logits[:, -1, :].squeeze(0), temperature=0.7, top_k=50, top_p=0.9)</pre>
 
-        <h2>4. Prefill vs. Decode &amp; The Interactive Roofline Simulator</h2>
+        <h2>4. GPU and systems foundations for inference</h2>
+        <p>An AI infrastructure engineer must be able to trace work across the whole machine: host CPU, PCIe/NVLink interconnect, GPU VRAM, SM Tensor Cores, and the network. The CPU usually handles tokenization, request parsing, scheduling, and orchestration. The GPU executes large matrix operations and attention kernels.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Layer</th><th>What it stores or does</th><th>Common failure</th></tr></thead>
+            <tbody>
+              <tr><td><strong>HBM</strong></td><td>Model weights, activations, and KV cache</td><td>Out-of-memory or low achieved bandwidth</td></tr>
+              <tr><td><strong>SRAM/registers</strong></td><td>Data actively used by a kernel</td><td>Kernel spills or repeated HBM round trips</td></tr>
+              <tr><td><strong>SM/Tensor Cores</strong></td><td>Execute matrix and tensor operations</td><td>Low utilization because inputs arrive too slowly</td></tr>
+              <tr><td><strong>Interconnect</strong></td><td>Moves activations, cache, weights, and collectives</td><td>PCIe/NVLink/RDMA bottleneck or imbalance</td></tr>
+              <tr><td><strong>Host/network</strong></td><td>Scheduling, HTTP, streaming, and storage</td><td>Queue growth, socket limits, or slow model loading</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><strong>First diagnostic rule:</strong> classify a slow system as compute-bound, memory-bandwidth-bound, communication-bound, queue-bound, or dispatch-bound before changing the model or kernel.</p>
+
+        <h2>5. Prefill vs. Decode &amp; The Interactive Roofline Simulator</h2>
         <p>Every GPU sits at the intersection of two physical hardware ceilings: <strong>Peak Tensor Core Compute</strong> ($C_{\text{peak}}$ in TFLOPS) and <strong>HBM Memory Bandwidth</strong> ($B_{\text{HBM}}$ in TB/s). Their ratio defines the <strong>Ridge Point</strong>:</p>
         <div class="formula-box">
           Ridge Point (FLOPs/Byte) = Peak Compute (FLOP/s) ÷ HBM Memory Bandwidth (Bytes/s)<br/>

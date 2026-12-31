@@ -29,15 +29,24 @@
 
         <div class="badge-row">
           <span class="pill">Step 04</span>
-          <span class="pill green">Outcome School • Modular KV Cache Handbook</span>
+          <span class="pill green">KV Cache • Attention • Decode Speed</span>
         </div>
         <h1>04. KV Cache, FlashAttention &amp; Speculative Decoding</h1>
         <p>
-          <strong>Reference Basis:</strong> Directly implements the optimization pillars from
-          <a href="https://www.outcomeschool.com/" target="_blank" rel="noopener">Outcome School's <em>LLM Inference Optimization</em></a> and
-          <a href="https://www.modular.com/llm-inference-handbook" target="_blank" rel="noopener">Modular's <em>KV Cache</em> handbook</a>
-          inside <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/04_kv_cache_and_optimizations.ipynb" target="_blank" rel="noopener">04_kv_cache_and_optimizations.ipynb</a>.
+          Test these concepts in
+          <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/04_kv_cache_and_optimizations.ipynb" target="_blank" rel="noopener">04_kv_cache_and_optimizations.ipynb</a>.
         </p>
+
+        <aside class="formula-box">
+          <h2>Start from zero: why keep a KV cache?</h2>
+          <ol>
+            <li>For prompt <code>A B C</code>, prefill computes a Key and Value for each token at every layer and stores them.</li>
+            <li>To generate <code>D</code>, compute D's Query, compare it with the stored Keys, and combine the corresponding Values. Add D's own Key and Value to the cache.</li>
+            <li>Repeat for the next token. Reusing the cache avoids rebuilding Keys and Values for A, B, and C on every decode step.</li>
+          </ol>
+          <p>For a deliberately tiny example, use 2 layers, 1 request, 1 KV head, head width 2, 4 cached tokens, and 2 bytes per number. The cache uses <code>2 × 2 × 1 × 2 × 4 × 1 × 2 = 64 bytes</code>; the first factor of 2 counts both Keys and Values. Real models have many more layers, heads, and tokens.</p>
+          <p>Grouped-Query Attention reduces the number of KV heads; quantized KV reduces bytes per cached number. FlashAttention computes attention in tiles to reduce intermediate HBM traffic, while speculative decoding tries draft tokens and verifies them with the target model. Measure each change: less memory or fewer decode rounds does not guarantee a faster end-to-end response.</p>
+        </aside>
 
         <h2>1. KV Caching: Eliminating <code>O(N²)</code> Recomputation</h2>
         <p>In causal self-attention, generating token <code>t</code> only needs Query vector <code>q_t</code> dotted against past Keys <code>K_1..t</code> and Values <code>V_1..t</code>. Without caching, generating <code>N</code> tokens recomputes K and V for every prior prefix token at every step (<code>1 + 2 + ... + N = O(N²)</code> work). Caching K/V reduces each step to <code>O(1)</code> new K/V projections:</p>

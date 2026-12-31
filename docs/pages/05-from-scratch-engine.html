@@ -29,17 +29,23 @@
 
         <div class="badge-row">
           <span class="pill">Step 05</span>
-          <span class="pill green">Eason Huang (150 → 2,143 tok/s) • Outcome School • src/mini_engine.py</span>
+          <span class="pill green">Scheduler • Paged KV • From-Scratch Engine</span>
         </div>
         <h1>05. Building a High-Throughput LLM Inference Engine From Scratch</h1>
         <p>
-          <strong>Reference Basis:</strong> Structured directly around
-          <a href="https://easonhuang.dev/" target="_blank" rel="noopener">Eason Huang's 10-step from-scratch engine progression</a>
-          (<em>Qwen3-0.6B on RTX 3060: 150 → 2,143 tok/s, ~98% of vLLM</em>) and
-          <a href="https://www.outcomeschool.com/" target="_blank" rel="noopener">Outcome School's PagedAttention &amp; Continuous Batching deep dives</a>,
-          implemented cleanly in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/05_from_scratch_inference_engine.ipynb" target="_blank" rel="noopener">05_from_scratch_inference_engine.ipynb</a>
+          Follow the implementation in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/05_from_scratch_inference_engine.ipynb" target="_blank" rel="noopener">05_from_scratch_inference_engine.ipynb</a>
           and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/mini_engine.py" target="_blank" rel="noopener">src/mini_engine.py</a>.
         </p>
+
+        <div class="card">
+          <h2>Start from zero: schedule requests and place their KV memory</h2>
+          <p>Imagine GPU memory as a shelf divided into equal-size blocks. A request needs only the blocks for tokens it has actually used, not one huge reserved region for its longest possible answer.</p>
+          <pre class="code-pre" data-lang="Toy example • block size 4">Request A: tokens [a b c d] [e _ _ _]  -> block table [7, 2]
+Request B: tokens [p q r _]            -> block table [5]</pre>
+          <p>The numbers are physical block IDs; the table keeps each request's tokens in logical order even when those blocks are far apart in memory. In this toy, A needs two blocks and B needs one. A production engine uses larger blocks and must track allocation, sharing, and safe release.</p>
+          <p><strong>Continuous batching:</strong> at each scheduling round, give active requests decode work; when B finishes and emits EOS, release its blocks and let a waiting request use the freed capacity instead of waiting for A. Prefix caching can share blocks for an identical prompt prefix, but only while those blocks remain valid and referenced.</p>
+          <p>In Notebook 05, first compare static and continuous scheduling, then trace block allocation, and finally test whether reusing a matching prefix avoids repeated prefill.</p>
+        </div>
 
         <h2>1. The 7-Stage Engine Optimization Ladder</h2>
         <div class="table-wrap">

@@ -36,17 +36,16 @@
         <h1>AI &amp; LLM Inferencing Engineering — From Scratch to Production</h1>
         <p>
           This documentation portal organizes every hardware physics equation, serving-engine internal, systems tradeoff,
-          and runnable PyTorch/vLLM implementation across <strong>7 progressive technical chapters</strong>—synthesizing
-          Google Cloud &amp; NVIDIA pathways, Google Cloud AI inference blogs, Modular's <em>LLM Inference Handbook</em>,
-          Outcome School, Eason Huang's from-scratch engine, <em>100 Days of Inference</em>, and
-          <em>RitOnchain's LLM Inference Engineering</em>.
+          and runnable PyTorch/vLLM implementation across <strong>7 progressive technical chapters</strong>.
         </p>
 
         <div class="admonition tip">
           <div class="admonition-title">How to Use This Interactive Portal</div>
-          Read chapters <strong>01 → 07</strong> sequentially, experiment with the <strong>embedded live calculators</strong>
-          inside every chapter, press <code>Ctrl + K</code> anywhere to search across chapters and the 40-term glossary,
-          and run the matching free-tier <strong>Google Colab T4 GPU</strong> notebook (using ungated <code>Qwen/Qwen2.5-0.5B-Instruct</code>).
+          For each step, read the chapter, run its matching notebook top-to-bottom on a <strong>Google Colab T4 GPU</strong>,
+          inspect and save the outputs, then use the chapter's live lab to change one variable and explain the result.
+          Continue from <strong>01 → 07</strong> only after you can explain the checkpoint in the map below.
+          Press <code>Ctrl + K</code> to search chapters and the glossary. The notebooks use ungated
+          <code>Qwen/Qwen2.5-0.5B-Instruct</code>.
         </div>
 
         <h2>Interactive End-to-End Inference Architecture Blueprint</h2>
@@ -92,140 +91,85 @@
         </div>
 
         <h2>Source-to-Implementation Architecture Map</h2>
-        <p>Every chapter pairs foundational theory from the referenced engineering guides with runnable Colab notebooks and verified Python modules in <code>src/</code>:</p>
+        <p>Every chapter pairs foundational theory with runnable Colab notebooks and verified Python modules in <code>src/</code>:</p>
 
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
                 <th>Chapter Page</th>
-                <th>Synthesized Reference Sources</th>
                 <th>Hands-On Implementation &amp; Interactive Labs</th>
                 <th>Colab &amp; Code</th>
+                <th>Checkpoint Before Moving On</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <td><a href="pages/01-foundations.html"><strong>01. Foundations &amp; Physics</strong></a></td>
-                <td>GCP/NVIDIA <code>01_foundations</code>, Modular <em>What is LLM Inference?</em>, RitOnchain Part 1</td>
                 <td>Manual 5-stage decode loop without <code>.generate()</code>, CPU vs T4 FP16 benchmark, Prefill vs Decode timing, T4/A100/H100 Roofline calculator</td>
                 <td><a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/01_foundations_of_inference.ipynb" target="_blank" rel="noopener">NB 01</a></td>
+                <td>Trace prompt tokens through prefill and decode; explain why inference runs repeatedly after one-time training.</td>
               </tr>
               <tr>
                 <td><a href="pages/02-metrics-and-batching.html"><strong>02. Metrics, Batching &amp; Queuing</strong></a></td>
-                <td>GCP/NVIDIA <code>02_performance_metrics</code>, Modular Metrics, RitOnchain Open-Loop &amp; Little's Law</td>
                 <td>Streaming TTFT / ITL / TPOT / Goodput instrumentation, Left-padding waste visualizer, Batch Knee-Point &amp; Poisson Queue Cliff simulator</td>
                 <td><a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/02_performance_metrics.ipynb" target="_blank" rel="noopener">NB 02</a></td>
+                <td>Report TTFT, TPOT and SLO goodput for a baseline, then identify the batch-size knee.</td>
               </tr>
               <tr>
                 <td><a href="pages/03-formats-and-quantization.html"><strong>03. Formats, PTQ &amp; Marlin</strong></a></td>
-                <td>Google Dev/NVIDIA <em>Choosing the Right Format</em>, RitOnchain Part 3 (GPTQ, AWQ, SmoothQuant, Marlin)</td>
                 <td>Safetensors 8-byte binary header + zero-copy <code>mmap</code> inspection vs Pickle <code>.bin</code>, ONNX export + ORT parity, FP16/INT8/NF4 benchmarks, Marlin register fusion</td>
                 <td><a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/03_model_formats_and_quantization.ipynb" target="_blank" rel="noopener">NB 03</a></td>
+                <td>Choose a weight format and compare quantized output quality with the unquantized baseline.</td>
               </tr>
               <tr>
                 <td><a href="pages/04-kv-cache-and-optimizations.html"><strong>04. KV Cache, FlashAttn &amp; SpecDec</strong></a></td>
-                <td>Outcome School <em>LLM Inference Optimization</em>, Modular KV Cache Handbook</td>
                 <td><code>O(N²)</code> vs <code>O(N)</code> KV cache benchmark, MHA/MQA/GQA/MLA formula, PyTorch SDPA FlashAttention IO calculator, INT8 KV, Speculative Decoding speedup lab</td>
                 <td><a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/04_kv_cache_and_optimizations.ipynb" target="_blank" rel="noopener">NB 04</a></td>
+                <td>Estimate KV memory and state the quality or workload trade-off for one cache or decode optimization.</td>
               </tr>
               <tr>
                 <td><a href="pages/05-from-scratch-engine.html"><strong>05. From-Scratch Engine</strong></a></td>
-                <td>Eason Huang (<code>150 → 2,143 tok/s</code>), Outcome School PagedAttention</td>
                 <td>Static vs Iteration-level Continuous Batching, Chunked Prefill scheduler, interactive 24-block <code>PagedKVPool</code> simulator, SHA-256 <code>PrefixCacheManager</code>, <code>torch.compile</code></td>
                 <td><a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/05_from_scratch_inference_engine.ipynb" target="_blank" rel="noopener">NB 05</a> • <code>mini_engine.py</code></td>
+                <td>Explain how requests share execution slots and how logical KV tokens map to physical blocks.</td>
               </tr>
               <tr>
                 <td><a href="pages/06-serving-engines-and-cloud.html"><strong>06. Serving Engines &amp; Cloud llm-d</strong></a></td>
-                <td>RitOnchain <code>part-2-serving-engines</code>, Google Cloud Blogs (<em>Efficient Frontier</em>, <code>llm-d</code>, Disaggregation)</td>
                 <td>vLLM V1 vs SGLang RadixAttention vs TensorRT-LLM, interactive <code>vllm serve</code> CLI flag builder, XGrammar JSON, APC benchmark, Prometheus <code>/metrics</code>, GKE Disaggregation</td>
                 <td><a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/06_vllm_end_to_end_serving.ipynb" target="_blank" rel="noopener">NB 06</a> • <code>vllm_e2e_client.py</code></td>
+                <td>Send a request to the server, verify the response, and locate the serving metrics.</td>
               </tr>
               <tr>
                 <td><a href="pages/07-kernels-moe-and-ops.html"><strong>07. Triton, Evals, MoE &amp; SRE Ops</strong></a></td>
-                <td><em>100 Days of Inference</em> (Philip Kiely), RitOnchain Parts 4–6 (Parallelism, Evals &amp; Economics)</td>
                 <td><code>@triton.jit</code> Fused RMSNorm, Perplexity &amp; KL-Div evals, Sparse MoE router lab, TP/PP/EP/DP NCCL sharding, Unit Economics calculator &amp; interactive SRE Incident Playbooks</td>
                 <td><a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/07_kernels_quality_evals_and_moe.ipynb" target="_blank" rel="noopener">NB 07</a> • <code>moe_and_evals.py</code></td>
+                <td>Check quality before claiming a speedup, identify the bottleneck, and estimate its cost impact.</td>
               </tr>
             </tbody>
           </table>
         </div>
 
-        <h2>Synthesized Reference Library (From README)</h2>
-        <p>Filter and explore all primary open-source curricula, engineering handbooks, and cloud architecture guides synthesized in this repository:</p>
-
-        <div id="ref-filter-row" class="filter-pills" style="margin-bottom:0.85rem;">
-          <button class="btn small active" data-topic="all" type="button">All References (8)</button>
-          <button class="btn small" data-topic="physics" type="button">Physics &amp; Metrics</button>
-          <button class="btn small" data-topic="engines" type="button">Serving Engines</button>
-          <button class="btn small" data-topic="formats" type="button">Formats &amp; Kernels</button>
-          <button class="btn small" data-topic="cloud" type="button">Cloud &amp; llm-d</button>
-        </div>
-
-        <div id="ref-library" class="ref-grid">
-          <a class="ref-card" data-topics="physics formats" href="https://github.com/google-nvidia-learn/paths/tree/main/INFERENCE" target="_blank" rel="noopener">
-            <div>
-              <div class="ref-src">Google Cloud &amp; NVIDIA Pathway</div>
-              <h4>Foundations of Inference &amp; Performance Metrics</h4>
-            </div>
-            <p>GPU vs CPU execution, Prefill/Decode physics, TTFT/ITL/TPOT latency percentiles, batching trade-offs, and practical Colab benchmarks.</p>
-          </a>
-
-          <a class="ref-card" data-topics="cloud engines physics" href="https://cloud.google.com/blog/topics/developers-practitioners/five-techniques-to-reach-the-efficient-frontier-of-llm-inference" target="_blank" rel="noopener">
-            <div>
-              <div class="ref-src">Google Cloud AI Blog</div>
-              <h4>Efficient Frontier, GKE Gateway (llm-d) &amp; P/D Disaggregation</h4>
-            </div>
-            <p>Semantic model-tier routing, prefix-hash Endpoint Picker routing (cutting TTFT 35%–96%), and RDMA/NVLink Prefill-Decode disaggregation.</p>
-          </a>
-
-          <a class="ref-card" data-topics="formats" href="https://developers.googleblog.com/en/choosing-the-right-format-for-your-ai-model/" target="_blank" rel="noopener">
-            <div>
-              <div class="ref-src">Google Developers / NVIDIA</div>
-              <h4>Choosing the Right Format for Your AI Model</h4>
-            </div>
-            <p>Deep comparison of Safetensors (zero-copy mmap security), GGUF (llama.cpp edge/CPU), ONNX (interoperability), and TensorRT-LLM.</p>
-          </a>
-
-          <a class="ref-card" data-topics="physics engines formats cloud" href="https://github.com/elizabetht/100-days-of-inference" target="_blank" rel="noopener">
-            <div>
-              <div class="ref-src">GitHub • Philip Kiely Companion</div>
-              <h4>100 Days of Inference &amp; Inference Engineering</h4>
-            </div>
-            <p>100-day systems log from low-level CUDA/Triton kernels and memory layouts up to multi-node serving, quality evals, and K8s autoscaling.</p>
-          </a>
-
-          <a class="ref-card" data-topics="engines formats cloud physics" href="https://github.com/RitOnchain/llm-inference-engineering" target="_blank" rel="noopener">
-            <div>
-              <div class="ref-src">GitHub • Parts 1–6 Curriculum</div>
-              <h4>LLM Inference Engineering (RitOnchain)</h4>
-            </div>
-            <p>Part 1 Roofline Physics, Part 2 Serving Engines (vLLM V1, RadixAttention), Part 3 Marlin/AWQ/SmoothQuant, Parts 4–6 NCCL, Open-Loop Queuing &amp; $/1M Economics.</p>
-          </a>
-
-          <a class="ref-card" data-topics="physics engines" href="https://www.modular.com/llm-inference-handbook" target="_blank" rel="noopener">
-            <div>
-              <div class="ref-src">Modular Engineering Guide</div>
-              <h4>LLM Inference Handbook</h4>
-            </div>
-            <p>First-principles systems breakdown of hardware bottlenecks, KV cache sizing formulas, MFU vs MBU, batching dynamics, and MAX runtime architecture.</p>
-          </a>
-
-          <a class="ref-card" data-topics="engines physics" href="https://www.outcomeschool.com/" target="_blank" rel="noopener">
-            <div>
-              <div class="ref-src">Outcome School • Amit Shekhar</div>
-              <h4>LLM Inference Optimization Deep Dives</h4>
-            </div>
-            <p>Line-by-line internals of causal KV caching, GQA/MLA, FlashAttention SRAM tiling, PagedAttention block tables, and Speculative Decoding.</p>
-          </a>
-
-          <a class="ref-card" data-topics="engines" href="https://easonhuang.dev/" target="_blank" rel="noopener">
-            <div>
-              <div class="ref-src">Eason Huang • Systems Engineering</div>
-              <h4>Building an LLM Inference Engine from Scratch</h4>
-            </div>
-            <p>10-step PyTorch engine progression scaling Qwen throughput from 150 tok/s to 2,143 tok/s (~98% of vLLM) via Continuous Batching, Paged KV &amp; CUDA Graphs.</p>
-          </a>
+        <h2>AI Infrastructure Engineer Learning Roadmap</h2>
+        <p>This curriculum is organized as one end-to-end production journey. Each topic below has a notebook, simulator, or runnable serving example:</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>#</th><th>Competency</th><th>Where It Is Covered</th><th>Demonstration</th></tr></thead>
+            <tbody>
+              <tr><td>1</td><td><strong>Systems and GPU Foundations</strong></td><td><a href="pages/01-foundations.html">Step 01</a></td><td>Explain CPU/GPU execution, HBM/SRAM, Tensor Cores, and the T4 roofline.</td></tr>
+              <tr><td>2</td><td><strong>Transformer Inference Physics</strong></td><td><a href="pages/01-foundations.html">Step 01</a></td><td>Trace tokenization, prefill, logits, KV creation, sampling, and autoregressive decode.</td></tr>
+              <tr><td>3</td><td><strong>Modern Serving Engines and Batching</strong></td><td><a href="pages/02-metrics-and-batching.html">Step 02</a>, <a href="pages/05-from-scratch-engine.html">Step 05</a>, <a href="pages/06-serving-engines-and-cloud.html">Step 06</a></td><td>Compare static and continuous batching, chunked prefill, and vLLM/SGLang-style serving.</td></tr>
+              <tr><td>4</td><td><strong>KV Cache and Memory</strong></td><td><a href="pages/04-kv-cache-and-optimizations.html">Step 04</a>, <a href="pages/05-from-scratch-engine.html">Step 05</a></td><td>Calculate KV memory, implement paged blocks, and compare attention variants.</td></tr>
+              <tr><td>5</td><td><strong>Quantization and Compression</strong></td><td><a href="pages/03-formats-and-quantization.html">Step 03</a>, <a href="pages/07-kernels-moe-and-ops.html">Step 07</a></td><td>Compare formats, run PTQ, and verify quality before shipping the faster format.</td></tr>
+              <tr><td>6</td><td><strong>Kernel-Level Engineering</strong></td><td><a href="pages/07-kernels-moe-and-ops.html">Step 07</a></td><td>Inspect fused RMSNorm, HBM traffic, Triton launch behavior, and kernel profiling.</td></tr>
+              <tr><td>7</td><td><strong>Distributed Inference and Parallelism</strong></td><td><a href="pages/06-serving-engines-and-cloud.html">Step 06</a>, <a href="pages/07-kernels-moe-and-ops.html">Step 07</a></td><td>Compare TP, PP, DP, EP, collectives, NVLink, and prefill/decode disaggregation.</td></tr>
+              <tr><td>8</td><td><strong>Speculative Decoding</strong></td><td><a href="pages/04-kv-cache-and-optimizations.html">Step 04</a></td><td>Evaluate acceptance rate, expected generated tokens, and target verification cost.</td></tr>
+              <tr><td>9</td><td><strong>Multimodal and Hardware Interconnects</strong></td><td><a href="pages/07-kernels-moe-and-ops.html">Step 07</a></td><td>Explain VLM prefill spikes and choose PCIe, NVLink, RDMA, and node topology tradeoffs.</td></tr>
+              <tr><td>10</td><td><strong>Cluster Orchestration and GPU Scheduling</strong></td><td><a href="pages/06-serving-engines-and-cloud.html">Step 06</a></td><td>Map Kubernetes resources, autoscaling, queues, health checks, and GPU placement.</td></tr>
+              <tr><td>11</td><td><strong>AI Gateway, Routing and Observability</strong></td><td><a href="pages/06-serving-engines-and-cloud.html">Step 06</a>, <a href="pages/07-kernels-moe-and-ops.html">Step 07</a></td><td>Build cache-aware routing and diagnose TTFT, TPOT, queues, utilization, and preemptions.</td></tr>
+              <tr><td>12</td><td><strong>Public Benchmarks and Teardowns</strong></td><td><a href="pages/02-metrics-and-batching.html">Step 02</a>, <a href="pages/07-kernels-moe-and-ops.html">Step 07</a></td><td>Reproduce open-loop benchmarks and produce a public-quality results table with workload, hardware, and limitations.</td></tr>
+            </tbody>
+          </table>
         </div>
 
         <h2>Local Repository &amp; Verification</h2>

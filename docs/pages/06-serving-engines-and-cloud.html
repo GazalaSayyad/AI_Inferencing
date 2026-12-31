@@ -29,18 +29,30 @@
 
         <div class="badge-row">
           <span class="pill">Step 06</span>
-          <span class="pill green">RitOnchain part-2-serving-engines • Google Cloud llm-d • vLLM E2E</span>
+          <span class="pill green">Serving Engines • vLLM E2E • Monitoring</span>
         </div>
         <h1>06. Production Serving Engines (vLLM, SGLang, TRT-LLM) &amp; Google Cloud <code>llm-d</code></h1>
         <p>
-          <strong>Reference Basis:</strong> Synthesized from
-          <a href="https://github.com/RitOnchain/llm-inference-engineering" target="_blank" rel="noopener">RitOnchain's <code>part-2-serving-engines</code></a>
-          and Google Cloud AI inference engineering blogs
-          (<a href="https://cloud.google.com/blog/topics/developers-practitioners/five-techniques-to-reach-the-efficient-frontier-of-llm-inference" target="_blank" rel="noopener"><em>Efficient Frontier</em></a>,
-          <em>GKE Inference Gateway</em>, <code>llm-d</code>, and <em>Prefill-Decode Disaggregation</em>),
-          implemented end-to-end in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/06_vllm_end_to_end_serving.ipynb" target="_blank" rel="noopener">06_vllm_end_to_end_serving.ipynb</a>
+          Implement the complete flow in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/06_vllm_end_to_end_serving.ipynb" target="_blank" rel="noopener">06_vllm_end_to_end_serving.ipynb</a>
           and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/vllm_e2e_client.py" target="_blank" rel="noopener">src/vllm_e2e_client.py</a>.
         </p>
+
+        <section class="card">
+          <h2>Start from zero: follow one request through a serving engine</h2>
+          <ol>
+            <li><strong>Client:</strong> sends a JSON request with a model name and messages.</li>
+            <li><strong>API and tokenizer:</strong> validate the request, apply the model's chat template, and convert text to token IDs.</li>
+            <li><strong>Scheduler:</strong> decides when the request runs and how it shares a GPU batch; the KV manager allocates memory for its context.</li>
+            <li><strong>Model:</strong> runs prefill, then decode steps on the GPU. The sampler selects each next token.</li>
+            <li><strong>Response:</strong> return the completed text or stream token chunks; the server also records latency, throughput, queue, and memory signals.</li>
+          </ol>
+          <pre class="code-pre" data-lang="Example chat-completions request">{
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "messages": [{"role": "user", "content": "What is a KV cache?"}],
+  "max_tokens": 32
+}</pre>
+          <p>Use the exact model ID or alias configured by the server. An OpenAI-compatible API is a common request format; it does not mean the model is OpenAI's or that the request trains it.</p>
+        </section>
 
         <h2>1. Serving Engines Architecture Comparison</h2>
         <div class="table-wrap">
@@ -110,7 +122,252 @@
           <pre id="vllm-code-pre" class="code-pre"></pre>
         </div>
 
-        <h2>4. Google Cloud Cluster Scaling: <code>GKE Inference Gateway</code> &amp; Disaggregation</h2>
+        <h2>3.1 Complete T4 vLLM Serving Walkthrough</h2>
+        <div class="card" style="margin:1rem 0;">
+          <ol>
+            <li><strong>Install and verify CUDA:</strong> open Notebook 06 on a Colab T4 runtime, run the setup cells, and confirm <code>nvidia-smi</code> reports a T4.</li>
+            <li><strong>Choose the small model:</strong> keep <code>Qwen/Qwen2.5-0.5B-Instruct</code> for a first T4 run. It is ungated and small enough to leave memory for KV cache.</li>
+            <li><strong>Try offline inference:</strong> create an <code>LLM</code> instance and call <code>generate()</code>. This proves loading, prefill, decode, and sampling without a network server.</li>
+            <li><strong>Start the HTTP server:</strong> run <code>vllm serve</code> in one terminal or background process. Wait for the startup line that reports the API server is ready.</li>
+            <li><strong>Send a chat request:</strong> call <code>/v1/chat/completions</code> with a short prompt, then repeat with streaming enabled.</li>
+            <li><strong>Observe metrics:</strong> open <code>/metrics</code> and note cache usage, waiting/running requests, prefix-cache hits, TTFT, and per-output-token latency.</li>
+            <li><strong>Save the evidence:</strong> save the notebook with setup output, server startup, streamed response, metrics sample, and a short explanation of observed bottlenecks.</li>
+          </ol>
+          <pre class="code-pre" data-lang="Terminal • start vLLM">vllm serve Qwen/Qwen2.5-0.5B-Instruct \
+  --host 0.0.0.0 \
+  --port 8000 \
+  --dtype half \
+  --gpu-memory-utilization 0.80 \
+  --max-model-len 4096 \
+  --enable-prefix-caching \
+  --enable-chunked-prefill</pre>
+          <pre class="code-pre" data-lang="Python • streaming OpenAI-compatible client">from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="local")
+
+stream = client.chat.completions.create(
+    model="Qwen/Qwen2.5-0.5B-Instruct",
+    messages=[{"role": "user", "content": "Explain TTFT and TPOT in one simple example."}],
+    temperature=0,
+    max_tokens=128,
+    stream=True,
+)
+
+for event in stream:
+    text = event.choices[0].delta.content
+    if text:
+        print(text, end="", flush=True)</pre>
+          <pre class="code-pre" data-lang="Shell • health, response, and metrics">curl http://localhost:8000/health
+
+curl http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","messages":[{"role":"user","content":"What is PagedAttention?"}],"max_tokens":128}'
+
+curl http://localhost:8000/metrics | grep -E "vllm:(gpu_cache_usage_perc|num_requests_(running|waiting)|time_to_first_token_seconds|time_per_output_token_seconds)"</pre>
+        </div>
+
+        <h2>Serving glossary: metrics and core concepts</h2>
+        <p>These terms are used throughout this chapter. Always record the measurement boundary, workload, and units: server-side timing can differ from what a client experiences over the network.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Term</th><th>Definition</th><th>Why it matters</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Latency</strong></td><td>Time spent waiting for one operation or request. State whether it is server-side or client-observed and what events start and stop the timer.</td><td>Lower latency means a faster response for an individual user.</td></tr>
+              <tr><td><strong>Throughput</strong></td><td>Work completed per unit of time. For LLM serving, report request throughput (requests/second) or token throughput (tokens/second), and clarify whether tokens are input, output, or both.</td><td>Higher throughput means the service handles more work, but does not guarantee each request is fast.</td></tr>
+              <tr><td><strong>Input and output tokens</strong></td><td>Input tokens are the tokenized prompt; output tokens are the generated response. A token is a model vocabulary unit and may be a word, part of a word, punctuation, or whitespace.</td><td>Prompt and generation lengths affect different phases and should be reported separately in a workload.</td></tr>
+              <tr><td><strong>TTFT</strong></td><td><em>Time to first token</em>: elapsed time from request submission to the first generated output token. Client-observed TTFT can include network and queueing time.</td><td>It captures how long a user waits before seeing the response begin; long prompts often increase it.</td></tr>
+              <tr><td><strong>TPOT</strong></td><td><em>Time per output token</em>: average generation time per output token after the first token. Check the benchmark's exact denominator and whether queueing is included.</td><td>It describes the typical pace of generation after the response starts.</td></tr>
+              <tr><td><strong>ITL</strong></td><td><em>Inter-token latency</em>: time gap between consecutive generated tokens. It is often used similarly to TPOT, but can expose individual pauses that an average hides.</td><td>Useful for spotting jitter or pauses in streamed responses.</td></tr>
+              <tr><td><strong>End-to-end latency</strong></td><td>Total time from submitting a request until its complete response is received.</td><td>It includes first-token wait and the time needed to generate the remaining output.</td></tr>
+              <tr><td><strong>P50 / P95 / P99</strong></td><td>Latency percentiles. P95 is the value at or below which 95% of measured requests finish; P99 is the corresponding 99% point.</td><td>Percentiles reveal slow-tail requests that an average can conceal.</td></tr>
+              <tr><td><strong>Goodput</strong></td><td>Useful completed work per second that also meets a declared SLO, such as a TTFT or end-to-end latency limit.</td><td>A server can have high raw throughput but low goodput if many requests miss their latency target or fail.</td></tr>
+              <tr><td><strong>SLO</strong></td><td><em>Service-level objective</em>: a measurable target, for example “at least 95% of requests have TTFT below 1 second.”</td><td>It defines which work counts as successful service rather than merely completed work.</td></tr>
+              <tr><td><strong>Queue depth</strong></td><td>Number of requests waiting for service, distinct from requests currently running.</td><td>A growing queue usually means arrivals exceed available serving capacity and can raise TTFT.</td></tr>
+              <tr><td><strong>Concurrency and batching</strong></td><td>Concurrency is the number of requests in progress at once. Batching runs work from multiple requests together in a model execution.</td><td>Batching can improve GPU utilization and aggregate throughput, but excessive queueing or oversized batches can hurt latency.</td></tr>
+              <tr><td><strong>Prefill</strong></td><td>The first model pass over the input tokens. It computes prompt representations and initializes the request's KV cache.</td><td>Long prompts can increase time to first token and consume substantial compute and memory.</td></tr>
+              <tr><td><strong>Decode</strong></td><td>The repeated generation phase after prefill. Each iteration uses the current token and cached context to produce another output token.</td><td>Its sequential nature affects token pace; weight and KV memory traffic can limit speed.</td></tr>
+              <tr><td><strong>KV cache</strong></td><td>Per-layer attention keys and values retained for tokens already processed, so the model need not recompute the full prior context at every decode step.</td><td>It saves repeated computation but consumes GPU memory and grows with context length and active requests.</td></tr>
+              <tr><td><strong>Prefix caching</strong></td><td>Reuse of KV cache blocks for an identical already-processed prompt prefix, when those blocks are still resident and compatible.</td><td>Shared system prompts or templates can reduce repeated prefill work; cache hits depend on matching prefixes and available memory.</td></tr>
+              <tr><td><strong>Semantic/model-tier routing</strong></td><td>Choose a model pool based on the request's task or estimated difficulty, rather than sending every request to the same model.</td><td>It can use less expensive capacity for suitable requests, but routing mistakes can reduce answer quality.</td></tr>
+              <tr><td><strong>Quantization</strong></td><td>Representing model weights or activations with fewer bits than a higher-precision format.</td><td>It can reduce memory use and data movement, but quality loss and kernel support must be measured on the target hardware.</td></tr>
+              <tr><td><strong>HBM bandwidth</strong></td><td>How quickly the GPU can move data to and from its high-bandwidth memory.</td><td>Decode can become memory-bound when moving weights and KV data takes longer than the arithmetic.</td></tr>
+              <tr><td><strong>Speculative decoding</strong></td><td>A draft component proposes tokens and the target model verifies candidates together, accepting or correcting them according to the decoding algorithm.</td><td>It can reduce target-model decode rounds when enough proposed tokens are accepted.</td></tr>
+              <tr><td><strong>Acceptance rate</strong></td><td>A reported measure of how many proposed draft tokens are accepted during speculative verification; define the exact numerator and denominator when benchmarking.</td><td>Higher acceptance can help, but added draft and verification costs still determine actual speedup.</td></tr>
+              <tr><td><strong>Disaggregation</strong></td><td>Placing stages such as prefill and decode on separate worker pools instead of running both on the same workers.</td><td>It allows separate capacity planning, but requires transferring request state and adds network and operational costs.</td></tr>
+              <tr><td><strong>Efficient frontier</strong></td><td>The best observed latency/throughput trade-offs for a specified model, workload, hardware, and resource budget.</td><td>It helps distinguish an under-optimized deployment from a genuine resource or workload limit.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>4. The inference efficient frontier</h2>
+        <p>With a fixed GPU budget, inference tuning is a trade-off between <strong>latency</strong> (how long one request waits) and <strong>throughput</strong> (how many tokens the service produces). The efficient frontier is the set of best measured trade-offs for that exact model, workload, hardware, and budget. A point below the curve is leaving performance unused; a point on the curve cannot improve one metric without spending more or changing the workload or system.</p>
+        <div class="svg-diagram-wrap">
+          <svg viewBox="0 0 720 300" role="img" aria-labelledby="frontier-title frontier-desc" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+            <title id="frontier-title">Latency and throughput efficient frontier</title>
+            <desc id="frontier-desc">A fixed-budget curve illustrates the trade-off between lower latency and higher throughput. An optimized point moves toward the curve; a larger budget or new technique can move the curve outward.</desc>
+            <defs>
+              <marker id="frontier-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                <path d="M0 0 L10 5 L0 10 z" fill="#38bdf8"/>
+              </marker>
+            </defs>
+            <line x1="92" y1="240" x2="650" y2="240" stroke="#94a3b8" stroke-width="2" marker-end="url(#frontier-arrow)"/>
+            <line x1="92" y1="240" x2="92" y2="36" stroke="#94a3b8" stroke-width="2" marker-end="url(#frontier-arrow)"/>
+            <text x="370" y="278" fill="#cbd5e1" font-size="13" text-anchor="middle">Latency (lower is better) →</text>
+            <text x="28" y="143" fill="#cbd5e1" font-size="13" text-anchor="middle" transform="rotate(-90 28 143)">Throughput (higher is better) →</text>
+            <path d="M122 64 C204 80 258 115 320 147 S470 195 608 212" fill="none" stroke="#10b981" stroke-width="5"/>
+            <text x="392" y="116" fill="#6ee7b7" font-size="13" font-weight="700">Fixed-budget efficient frontier</text>
+            <circle cx="238" cy="188" r="7" fill="#f87171"/>
+            <text x="250" y="192" fill="#fecaca" font-size="12">Untuned</text>
+            <circle cx="280" cy="130" r="7" fill="#38bdf8"/>
+            <text x="292" y="134" fill="#bae6fd" font-size="12">After software optimization</text>
+            <line x1="244" y1="179" x2="273" y2="140" stroke="#38bdf8" stroke-width="2" marker-end="url(#frontier-arrow)"/>
+            <path d="M122 42 C204 58 258 93 320 125 S470 173 608 190" fill="none" stroke="#c4b5fd" stroke-width="3" stroke-dasharray="8 6"/>
+            <text x="405" y="62" fill="#ddd6fe" font-size="12">More budget / new capability moves the curve</text>
+          </svg>
+        </div>
+        <p>Measure the baseline first. Batching or cache-aware routing can move a deployment closer to its current frontier. A newer accelerator, model architecture, or serving algorithm may move the frontier itself. Do not compare curves unless the model, prompt/output distribution, SLO, and measurement method are stated.</p>
+
+        <h2>4.1 Five practical ways to improve the trade-off</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Technique</th><th>Beginner explanation</th><th>When to try it</th><th>Check for regressions</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Route by task complexity</strong></td><td>Use a smaller, cheaper model for routine requests and reserve a larger model for requests that need it.</td><td>Traffic contains a useful mix of simple and difficult tasks.</td><td>Task quality, misroutes, fallback rate, and end-to-end cost.</td></tr>
+              <tr><td><strong>Separate prefill and decode</strong></td><td>Run prompt processing on compute-oriented workers and token generation on bandwidth-oriented workers; transfer the request's KV state between them.</td><td>Prompt prefill repeatedly disrupts decode latency, and traffic can keep both worker pools busy.</td><td>KV-transfer bytes/time, network congestion, TTFT, TPOT, and idle capacity in either pool.</td></tr>
+              <tr><td><strong>Quantize model weights</strong></td><td>Store weights with fewer bits so less data must fit in memory and move during decode.</td><td>Weight memory or HBM traffic limits capacity or token speed.</td><td>Quality, supported kernels, dequantization overhead, and actual target-GPU speed.</td></tr>
+              <tr><td><strong>Route to a warm prefix</strong></td><td>Send requests sharing an exact prompt prefix to a healthy worker that already has those KV blocks.</td><td>Repeated system prompts, templates, or shared RAG context create reusable prefixes.</td><td>Prefix-hit rate, queue balance, KV pressure, and tail latency; avoid sending everything to one warm but overloaded pod.</td></tr>
+              <tr><td><strong>Speculative decoding</strong></td><td>A small drafter proposes several tokens; the target model verifies them together and accepts the matching prefix.</td><td>Decode is memory-bound and the draft model has a high acceptance rate.</td><td>Accepted tokens per verify, extra memory/compute, output correctness, and end-to-end latency.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="grid-2" style="margin:1rem 0;">
+          <section class="card">
+            <h3>Prefill and decode, step by step</h3>
+            <ol>
+              <li><strong>Tokenize the prompt:</strong> convert the input text and chat template into token IDs.</li>
+              <li><strong>Prefill the prompt:</strong> process the prompt tokens through the transformer and create key/value (KV) tensors for each layer. Causal attention still prevents a token from seeing later prompt tokens, even though the prompt positions can be processed together.</li>
+              <li><strong>Choose the first output token:</strong> apply the output head and sampling or decoding policy to the final prompt position. The time up to this token contributes to TTFT.</li>
+              <li><strong>Decode repeatedly:</strong> feed the newest token and the retained KV state through the model, select the next token, and append its KV state. Repeat until a stop condition or output limit.</li>
+            </ol>
+            <p><strong>Why separate the phases?</strong> Prefill processes many prompt positions and is often compute-heavy. Decode produces tokens sequentially and often becomes limited by moving model weights and KV data through memory. They have different resource profiles, but the exact bottleneck depends on model, prompt length, batch, and hardware.</p>
+            <p><strong>What does disaggregation change?</strong> A prefill worker processes the prompt, then transfers the request's KV state to a decode worker. This can prevent long prompts from interrupting decode work, but the transfer adds bytes, network time, and coordination. It is worthwhile only when reduced interference outweighs those costs and both pools can stay usefully occupied.</p>
+            <p><strong>Chunked prefill:</strong> instead of scheduling a long prompt as one large unit, the engine processes it in smaller chunks and interleaves those chunks with decode work. This can reduce pauses for active generations, while chunk size and scheduling policy trade off prompt progress, TTFT, and throughput.</p>
+          </section>
+          <section class="card">
+            <h3>Speculative decoding, step by step</h3>
+            <ol>
+              <li><strong>Draft:</strong> a smaller or specialized draft component proposes a short run of future tokens quickly.</li>
+              <li><strong>Verify together:</strong> the larger target model evaluates the proposed sequence in a verification pass rather than requiring a separate target-model step for every candidate token.</li>
+              <li><strong>Accept or correct:</strong> the serving algorithm accepts the verified candidates and handles the first rejected candidate. Exact speculative-sampling algorithms can preserve the target model's output distribution; a naive “keep only matching text” implementation is not generally equivalent.</li>
+              <li><strong>Continue:</strong> use the accepted tokens as progress and repeat drafting and verification until generation stops.</li>
+            </ol>
+            <p><strong>Acceptance rate</strong> is the fraction or average number of draft tokens accepted per verification round; benchmark reports should state which definition they use. More accepted tokens can mean fewer target-model decode rounds, but the draft model still costs compute and memory.</p>
+            <p><strong>When it helps:</strong> target-model decoding is a bottleneck, the draft predictions are often accepted, and verification cost is lower than generating those tokens sequentially. <strong>When it may not:</strong> acceptance is low, outputs are very short, or draft/verification overhead competes for scarce GPU resources. Measure client TTFT, TPOT/ITL, end-to-end latency, throughput, memory, and quality—not acceptance rate alone.</p>
+            <p>Some model architectures use extra prediction heads or related self-speculative methods to propose tokens without serving a separate draft model. They still require verification and workload-specific measurement.</p>
+          </section>
+        </div>
+
+        <h3>Three other optimization levers, explained</h3>
+        <div class="grid-2" style="margin:1rem 0;">
+          <section class="card">
+            <h4>Route by task complexity</h4>
+            <ol>
+              <li>Inspect request features or use a small classifier to estimate the task type or difficulty.</li>
+              <li>Send routine, well-supported tasks to a smaller model and reserve a stronger model for requests that need its capability.</li>
+              <li>Keep a fallback path for uncertain cases and evaluate both routing accuracy and answer quality against a representative test set.</li>
+            </ol>
+            <p>This is not simply “always use the smallest model.” A wrong route can cost more in retries or poor answers than the GPU savings. Measure quality, fallback frequency, latency, and cost for the complete request path.</p>
+          </section>
+          <section class="card">
+            <h4>Quantize weights</h4>
+            <ol>
+              <li>Choose a lower-bit representation, such as FP8, INT8, or INT4, supported by the model and serving kernels.</li>
+              <li>Convert or load the weights in that format; some methods use scales or dequantize values during computation.</li>
+              <li>Compare memory use, tokens/second, TTFT, and task quality with the original format on the actual GPU.</li>
+            </ol>
+            <p>Fewer bits can reduce weight storage and data movement, but do not guarantee faster inference: unsupported kernels, conversion overhead, or quality loss can erase the benefit. Weight quantization is separate from compressing the KV cache.</p>
+          </section>
+          <section class="card">
+            <h4>Route to a warm prefix</h4>
+            <ol>
+              <li>Identify a reusable prefix, such as a stable system prompt or shared template.</li>
+              <li>Find a healthy replica that still holds compatible KV blocks for that prefix.</li>
+              <li>Prefer that replica only if its queue and memory pressure are acceptable; otherwise route elsewhere and recompute.</li>
+            </ol>
+            <p>A cache hit saves repeated prompt processing, not the work of generating a new answer. Exact prefix compatibility, cache eviction, model version, and tenant isolation all matter; a hot but overloaded replica can make tail latency worse.</p>
+          </section>
+        </div>
+
+        <h3>4.2 How the gateway combines routing signals</h3>
+        <div class="svg-diagram-wrap">
+          <svg viewBox="0 0 760 250" role="img" aria-labelledby="gateway-title gateway-desc" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+            <title id="gateway-title">Inference gateway routes work to an appropriate model and worker</title>
+            <desc id="gateway-desc">A request enters a gateway, which considers task complexity, prefix cache presence, health, and queue depth before choosing a model and healthy worker. The worker reports metrics back to the gateway.</desc>
+            <defs>
+              <marker id="gateway-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                <path d="M0 0 L10 5 L0 10 z" fill="#38bdf8"/>
+              </marker>
+            </defs>
+            <rect x="18" y="92" width="112" height="62" rx="9" fill="#162033" stroke="#94a3b8"/>
+            <text x="74" y="118" fill="#fff" font-size="13" font-weight="700" text-anchor="middle">Request</text>
+            <text x="74" y="138" fill="#cbd5e1" font-size="11" text-anchor="middle">prompt + task</text>
+            <line x1="130" y1="123" x2="166" y2="123" stroke="#38bdf8" stroke-width="2" marker-end="url(#gateway-arrow)"/>
+            <rect x="170" y="62" width="190" height="122" rx="9" fill="#162033" stroke="#38bdf8"/>
+            <text x="265" y="88" fill="#7dd3fc" font-size="13" font-weight="700" text-anchor="middle">Gateway decisions</text>
+            <text x="265" y="111" fill="#e2e8f0" font-size="11" text-anchor="middle">task complexity</text>
+            <text x="265" y="132" fill="#e2e8f0" font-size="11" text-anchor="middle">prefix-cache affinity</text>
+            <text x="265" y="153" fill="#e2e8f0" font-size="11" text-anchor="middle">health + queue + KV capacity</text>
+            <line x1="360" y1="123" x2="394" y2="123" stroke="#38bdf8" stroke-width="2" marker-end="url(#gateway-arrow)"/>
+            <rect x="398" y="38" width="150" height="66" rx="9" fill="#064e3b" stroke="#10b981"/>
+            <text x="473" y="64" fill="#fff" font-size="12" font-weight="700" text-anchor="middle">Small model pool</text>
+            <text x="473" y="84" fill="#a7f3d0" font-size="10" text-anchor="middle">routine requests</text>
+            <rect x="398" y="142" width="150" height="66" rx="9" fill="#4c1d95" stroke="#c4b5fd"/>
+            <text x="473" y="168" fill="#fff" font-size="12" font-weight="700" text-anchor="middle">Large model pool</text>
+            <text x="473" y="188" fill="#ddd6fe" font-size="10" text-anchor="middle">complex requests</text>
+            <line x1="548" y1="71" x2="586" y2="92" stroke="#38bdf8" stroke-width="2" marker-end="url(#gateway-arrow)"/>
+            <line x1="548" y1="175" x2="586" y2="154" stroke="#38bdf8" stroke-width="2" marker-end="url(#gateway-arrow)"/>
+            <rect x="590" y="92" width="150" height="62" rx="9" fill="#162033" stroke="#f59e0b"/>
+            <text x="665" y="118" fill="#fcd34d" font-size="12" font-weight="700" text-anchor="middle">Chosen worker</text>
+            <text x="665" y="138" fill="#e2e8f0" font-size="10" text-anchor="middle">warm cache, safe load</text>
+            <path d="M665 160 C610 232 295 230 265 190" fill="none" stroke="#10b981" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#gateway-arrow)"/>
+            <text x="462" y="230" fill="#a7f3d0" font-size="10" text-anchor="middle">metrics feedback: latency • queue • KV usage • cache hits</text>
+          </svg>
+        </div>
+        <p>Cache affinity is a preference, not an unconditional rule: route to a warm prefix only when that replica is healthy and has room. Otherwise, choose a less-loaded worker and recompute the prefix rather than creating a queue hotspot.</p>
+
+        <h3>4.3 Prefill/decode split: what moves between worker pools?</h3>
+        <div class="svg-diagram-wrap">
+          <svg viewBox="0 0 720 190" role="img" aria-labelledby="pd-title pd-desc" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+            <title id="pd-title">Prefill and decode use separate worker pools</title>
+            <desc id="pd-desc">The prompt goes to a compute-oriented prefill pool, which creates KV state. KV state crosses a fast interconnect to a bandwidth-oriented decode pool, which streams generated tokens to the client.</desc>
+            <defs>
+              <marker id="pd-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                <path d="M0 0 L10 5 L0 10 z" fill="#38bdf8"/>
+              </marker>
+            </defs>
+            <rect x="16" y="62" width="110" height="58" rx="8" fill="#162033" stroke="#94a3b8"/>
+            <text x="71" y="86" fill="#fff" font-size="12" font-weight="700" text-anchor="middle">Prompt</text>
+            <text x="71" y="104" fill="#cbd5e1" font-size="10" text-anchor="middle">input tokens</text>
+            <line x1="126" y1="91" x2="164" y2="91" stroke="#38bdf8" stroke-width="2" marker-end="url(#pd-arrow)"/>
+            <rect x="168" y="42" width="158" height="98" rx="8" fill="#162033" stroke="#f59e0b"/>
+            <text x="247" y="70" fill="#fcd34d" font-size="12" font-weight="700" text-anchor="middle">Prefill pool</text>
+            <text x="247" y="91" fill="#e2e8f0" font-size="10" text-anchor="middle">compute-oriented</text>
+            <text x="247" y="111" fill="#e2e8f0" font-size="10" text-anchor="middle">build prompt KV state</text>
+            <line x1="326" y1="91" x2="370" y2="91" stroke="#38bdf8" stroke-width="2" marker-end="url(#pd-arrow)"/>
+            <rect x="374" y="42" width="158" height="98" rx="8" fill="#162033" stroke="#10b981"/>
+            <text x="453" y="70" fill="#6ee7b7" font-size="12" font-weight="700" text-anchor="middle">Decode pool</text>
+            <text x="453" y="91" fill="#e2e8f0" font-size="10" text-anchor="middle">bandwidth-oriented</text>
+            <text x="453" y="111" fill="#e2e8f0" font-size="10" text-anchor="middle">reuse KV, emit tokens</text>
+            <line x1="532" y1="91" x2="576" y2="91" stroke="#38bdf8" stroke-width="2" marker-end="url(#pd-arrow)"/>
+            <rect x="580" y="62" width="124" height="58" rx="8" fill="#064e3b" stroke="#10b981"/>
+            <text x="642" y="86" fill="#fff" font-size="12" font-weight="700" text-anchor="middle">Client</text>
+            <text x="642" y="104" fill="#a7f3d0" font-size="10" text-anchor="middle">streamed tokens</text>
+            <text x="350" y="168" fill="#cbd5e1" font-size="10" text-anchor="middle">KV transfer needs enough network bandwidth to justify the extra hop.</text>
+          </svg>
+        </div>
+
+        <h2>5. Cluster scaling: gateway and disaggregation example</h2>
         <div class="svg-diagram-wrap">
           <svg viewBox="0 0 720 190" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
             <rect x="14" y="64" width="90" height="54" rx="8" fill="#162033" stroke="#94a3b8"/><text x="59" y="88" fill="#fff" font-size="10.5" font-weight="700" text-anchor="middle">Clients</text><text x="59" y="104" fill="#94a3b8" font-size="9" text-anchor="middle">SSE Stream</text>
@@ -128,9 +385,79 @@
         </div>
 
         <ul>
-          <li><strong>Efficient Frontier 5 Techniques:</strong> Semantic model-tier routing, Prefill-Decode disaggregation, FP8/INT4 quantization, Prefix/Context-aware routing, and Speculative decoding.</li>
           <li><strong>XGrammar &amp; Jump-Forward Decoding:</strong> Precomputes context-independent vocabulary bitmasks offline and skips deterministic JSON keys, slashing structured-output overhead from 5–15 ms down to &lt;40 µs/tok.</li>
         </ul>
+
+        <h2>6. Cluster orchestration and GPU scheduling</h2>
+        <p>Production serving is cluster engineering, not only model execution. Kubernetes must place pods, request GPU resources, expose health checks, scale replicas, and prevent an unhealthy or overloaded pod from receiving traffic.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Concern</th><th>Beginner implementation</th><th>Metric or control</th></tr></thead>
+            <tbody>
+              <tr><td><strong>GPU allocation</strong></td><td>Request a specific GPU device or MIG partition for each pod</td><td>nvidia.com/gpu resource request, memory and utilization</td></tr>
+              <tr><td><strong>Health</strong></td><td>Separate process startup, readiness, and liveness</td><td><code>/health</code>, <code>/ready</code>, startup timeout</td></tr>
+              <tr><td><strong>Autoscaling</strong></td><td>Scale from GPU cache usage and request queue depth, not only CPU</td><td>Replicas, waiting requests, P95 TTFT/TPOT</td></tr>
+              <tr><td><strong>Placement</strong></td><td>Keep tensor-parallel groups on NVLink or a low-latency topology</td><td>Node affinity, topology spread, interconnect bandwidth</td></tr>
+              <tr><td><strong>Deployment</strong></td><td>Use rolling or blue-green rollout with warm-up traffic</td><td>Error rate, TTFT, TPOT, rollback threshold</td></tr>
+              <tr><td><strong>Cost control</strong></td><td>Scale to zero or a small base pool only if cold starts fit the SLO</td><td>Idle GPUs, cold-start latency, $/1M goodput</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><strong>Recommended experiment:</strong> start one T4/pod, send a fixed open-loop workload, and record queue depth. Then increase replicas or concurrency and confirm that latency and goodput improve instead of simply increasing GPU spend.</p>
+
+        <h2>7. AI gateway, cache-aware routing and observability</h2>
+        <div class="grid-2" style="margin:1rem 0;">
+          <div class="card">
+            <h3>Routing signals</h3>
+            <ul>
+              <li>Prefix hash for shared prompt or system-template cache.</li>
+              <li>Current KV-cache utilization and available block capacity.</li>
+              <li>Waiting and running request counts.</li>
+              <li>Replica health and measured TTFT/TPOT.</li>
+              <li>Model-version and capability compatibility.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Observability checklist</h3>
+            <ul>
+              <li>Red metrics: errors, queue depth, preemptions, and SLO violations.</li>
+              <li>Latency: TTFT, TPOT/ITL, E2E, and P95/P99 distributions.</li>
+              <li>Resource: GPU utilization, HBM, KV-cache usage, CPU, and network.</li>
+              <li>Traffic: active requests, tokens/sec, prefix hits, and request shape.</li>
+              <li>Trace: request ID from gateway to scheduler to GPU and back.</li>
+            </ul>
+          </div>
+        </div>
+
+        <h2>8. Hands-on infrastructure lab</h2>
+        <p>The repository includes runnable local simulations and deployment configuration for the cluster topics.</p>
+        <pre class="code-pre" data-lang="Hands-on commands"># Cache-aware routing and Poisson arrival simulation
+python -c "from src.infrastructure_lab import *; import sys; sys.path.insert(0,'src')"
+python src/open_loop_benchmark.py --base-url http://localhost:8000/v1 --arrival-rate 2 --duration 30
+
+# Hardware topology
+python src/hardware_interconnect_lab.py --payload-mib 64
+
+# Deploy vLLM and scrape metrics
+kubectl apply -f deploy/kubernetes/vllm-deployment.yaml
+kubectl rollout status deployment/vllm-t4
+kubectl port-forward service/vllm-t4 8000:8000
+curl http://localhost:8000/metrics
+
+# Import deploy/monitoring/grafana-vllm-dashboard.json into Grafana.
+# Start Prometheus using deploy/monitoring/prometheus-vllm.yaml.</pre>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Artifact</th><th>Purpose</th></tr></thead>
+            <tbody>
+              <tr><td><code>deploy/kubernetes/vllm-deployment.yaml</code></td><td>GPU resource request, health probes, vLLM container, and Service.</td></tr>
+              <tr><td><code>deploy/monitoring/prometheus-vllm.yaml</code></td><td>Discovers and scrapes vLLM Pods in Kubernetes.</td></tr>
+              <tr><td><code>deploy/monitoring/grafana-vllm-dashboard.json</code></td><td>Queue, KV cache, prefix hit, TTFT and TPOT dashboard.</td></tr>
+              <tr><td><code>src/infrastructure_lab.py</code></td><td>Cache-aware routing and Poisson arrival simulations on CPU.</td></tr>
+              <tr><td><code>src/open_loop_benchmark.py</code></td><td>Independent asynchronous open-loop HTTP request stream.</td></tr>
+            </tbody>
+          </table>
+        </div>
 
         <div id="mk-pager" class="mk-pager"></div>
       </article>

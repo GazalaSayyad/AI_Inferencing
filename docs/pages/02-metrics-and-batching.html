@@ -29,17 +29,25 @@
 
         <div class="badge-row">
           <span class="pill">Step 02</span>
-          <span class="pill green">GCP/NVIDIA 02_performance_metrics • Modular Metrics • RitOnchain Open-Loop</span>
+          <span class="pill green">Latency • Throughput • Batching</span>
         </div>
         <h1>02. Performance Metrics, Batching &amp; Open-Loop Queuing</h1>
         <p>
-          <strong>Reference Basis:</strong> Built from
-          <a href="https://github.com/google-nvidia-learn/paths/tree/main/INFERENCE" target="_blank" rel="noopener">Google Cloud &amp; NVIDIA's <em>Inference Metrics</em></a>,
-          <a href="https://www.modular.com/llm-inference-handbook" target="_blank" rel="noopener">Modular's <em>Key Metrics</em></a>, and
-          <a href="https://github.com/RitOnchain/llm-inference-engineering" target="_blank" rel="noopener">RitOnchain's <em>Open-Loop Load Testing &amp; Little's Law</em></a>,
-          implemented in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/02_performance_metrics.ipynb" target="_blank" rel="noopener">02_performance_metrics.ipynb</a>
+          Implement these measurements in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/02_performance_metrics.ipynb" target="_blank" rel="noopener">02_performance_metrics.ipynb</a>
           and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/moe_and_evals.py" target="_blank" rel="noopener">src/moe_and_evals.py</a>.
         </p>
+
+        <section class="formula-box">
+          <h2>Start from zero: measure one request before tuning it</h2>
+          <p>Write down when a request arrives, when its first token arrives, and when its final token arrives. These timestamps separate startup delay from generation speed.</p>
+          <ol>
+            <li>Suppose the first token arrives at <code>200 ms</code> after the request. Then <strong>TTFT = 200 ms</strong>; it includes queue waiting and prompt prefill.</li>
+            <li>Suppose the response has 5 output tokens and the four gaps between tokens average <code>40 ms</code>. Then <strong>TPOT = 40 ms/token</strong>.</li>
+            <li>For this example, <strong>end-to-end latency = 200 + (5 - 1) × 40 = 360 ms</strong>. The first token is not counted as one of the four inter-token gaps.</li>
+            <li>If the service objective is TTFT ≤ 250 ms and TPOT ≤ 50 ms, this request meets both limits. Goodput counts only work that meets all configured limits.</li>
+          </ol>
+          <p>One request gives latency, not a capacity estimate. Repeat with concurrent requests and report both percentiles (such as p95/p99) and aggregate tokens per second.</p>
+        </section>
 
         <h2>1. The 5 Production Latency &amp; Throughput Metrics</h2>
         <div class="table-wrap">
@@ -119,7 +127,7 @@ goodput_req_s = req_per_sec if slo_met else 0.0</pre>
 
         <h2>4. Closed-Loop vs. Open-Loop Poisson Queuing (Little's Law)</h2>
         <p>
-          A classic benchmarking trap highlighted in <em>RitOnchain/llm-inference-engineering</em> is relying on <strong>closed-loop</strong>
+          A classic benchmarking trap is relying on <strong>closed-loop</strong>
           benchmarks (e.g., 8 client threads waiting for each response before firing the next). When server latency doubles, closed-loop clients
           automatically halve their arrival rate—hiding queuing collapse! Real traffic arrives <strong>open-loop</strong> (Poisson/bursty) at rate $\lambda$:
         </p>

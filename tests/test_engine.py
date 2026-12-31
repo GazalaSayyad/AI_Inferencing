@@ -58,6 +58,14 @@ class TestMiniEngine(unittest.TestCase):
 
 from parallelism_calc import ClusterConfig
 from unit_economics import EconomicsConfig
+from infrastructure_lab import (
+    InferenceReplica,
+    estimate_interconnect_scale,
+    open_loop_arrivals,
+    prefix_hash,
+    route_request,
+)
+from modality_lab import VLMRequest, VoiceTurn
 from moe_and_evals import (
     MoEConfig,
     compute_kl_divergence,
@@ -115,6 +123,28 @@ class TestMoeAndEvals(unittest.TestCase):
         self.assertAlmostEqual(compute_kl_divergence(logits, logits), 0.0, places=5)
         self.assertGreater(compute_kl_divergence(logits, logits + torch.randn_like(logits) * 0.5), 0.0)
         self.assertGreater(compute_perplexity_from_logits(logits, targets), 1.0)
+
+
+class TestInfrastructureLab(unittest.TestCase):
+    def test_cache_aware_routing(self):
+        key = prefix_hash(["shared system prompt"])
+        replicas = [
+            InferenceReplica("pod-a", kv_usage=0.90, waiting=8),
+            InferenceReplica("pod-b", kv_usage=0.50, waiting=2, prefix_hashes={key}),
+        ]
+        selected = route_request(replicas, ["shared system prompt"])
+        self.assertEqual(selected.name, "pod-b")
+
+    def test_open_loop_arrivals_are_monotonic(self):
+        arrivals = open_loop_arrivals(duration_s=2.0, arrival_rate_rps=5.0)
+        self.assertEqual(len(arrivals), len(set(arrivals)))
+        self.assertTrue(all(a < b for a, b in zip(arrivals, arrivals[1:])))
+
+    def test_interconnect_and_modality_models(self):
+        latency = estimate_interconnect_scale(payload_bytes=1_000_000, bandwidth_gbps=100, latency_us=5)
+        self.assertGreater(latency, 0.0)
+        self.assertEqual(VLMRequest(image_tiles=4).visual_tokens(), 1024)
+        self.assertGreater(VoiceTurn(50, 80, 200, 400, 50).total_ms(), 700)
 
 
 if __name__ == "__main__":

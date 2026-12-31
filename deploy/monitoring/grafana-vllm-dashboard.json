@@ -1,0 +1,39 @@
+{
+  "title": "vLLM Inference",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "title": "Running / Waiting Requests",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "targets": [
+        {"expr": "vllm_num_requests_running"},
+        {"expr": "vllm_num_requests_waiting"}
+      ]
+    },
+    {
+      "title": "GPU KV Cache Usage",
+      "type": "gauge",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [{"expr": "vllm_gpu_cache_usage_perc"}]
+    },
+    {
+      "title": "Prefix Cache Hit Ratio",
+      "type": "stat",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "targets": [{
+        "expr": "100 * sum(rate(vllm_prefix_cache_hits_total[5m])) / clamp_min(sum(rate(vllm_prefix_cache_queries_total[5m])), 1)"
+      }]
+    },
+    {
+      "title": "TTFT / TPOT",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "targets": [
+        {"expr": "histogram_quantile(0.95, sum(rate(vllm_time_to_first_token_seconds_bucket[5m])) by (le))"},
+        {"expr": "histogram_quantile(0.95, sum(rate(vllm_time_per_output_token_seconds_bucket[5m])) by (le))"}
+      ]
+    }
+  ]
+}

@@ -29,15 +29,25 @@
 
         <div class="badge-row">
           <span class="pill">Step 03</span>
-          <span class="pill green">Google Dev Formats Guide • RitOnchain Part 3 (PTQ &amp; Marlin)</span>
+          <span class="pill green">Model Formats • Quantization • Kernels</span>
         </div>
         <h1>03. Model Formats, Quantization &amp; Marlin Kernels</h1>
         <p>
-          <strong>Reference Basis:</strong> Structured from Google Cloud &amp; NVIDIA's
-          <a href="https://developers.googleblog.com/en/choosing-the-right-format-for-your-ai-model/" target="_blank" rel="noopener"><em>Choosing the Right Format for Your AI Model</em></a>
-          and <a href="https://github.com/RitOnchain/llm-inference-engineering" target="_blank" rel="noopener">RitOnchain's <em>Part 3: Quantization &amp; Fused Kernels</em></a>,
-          implemented in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/03_model_formats_and_quantization.ipynb" target="_blank" rel="noopener">03_model_formats_and_quantization.ipynb</a>.
+          Compare formats and quantization in
+          <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/03_model_formats_and_quantization.ipynb" target="_blank" rel="noopener">03_model_formats_and_quantization.ipynb</a>.
         </p>
+
+        <aside class="card">
+          <h2>Start from zero: what quantization changes</h2>
+          <p>A model checkpoint stores many learned numbers. A file format describes how those numbers and their metadata are arranged; quantization changes how many bits are used to represent the numbers. These are related, but they are not the same choice.</p>
+          <ol>
+            <li>Keep the original weights and record a quality baseline.</li>
+            <li>For symmetric INT8, calculate <code>scale = max(|weights|) / 127</code>, then round each <code>weight / scale</code> to an integer.</li>
+            <li>Reconstruct approximate weights by multiplying each integer by the scale. With max weight <code>1.27</code>, scale is <code>0.01</code>; <code>0.367</code> becomes <code>37</code> and reconstructs as <code>0.37</code>.</li>
+            <li>Measure quality on the same inputs, then benchmark on the target GPU. Keep quantization only if the memory, speed, and quality trade-off is acceptable.</li>
+          </ol>
+          <p>Rounding introduces error, and a smaller checkpoint is not automatically faster unless the runtime has an efficient kernel for that format.</p>
+        </aside>
 
         <h2>1. AI Inference Format Decision Matrix</h2>
         <div class="table-wrap">

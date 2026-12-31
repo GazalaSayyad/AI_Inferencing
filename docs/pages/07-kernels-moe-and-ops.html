@@ -29,19 +29,29 @@
 
         <div class="badge-row">
           <span class="pill">Step 07</span>
-          <span class="pill green">100 Days of Inference • RitOnchain Parts 4–6 • SRE Ops</span>
+          <span class="pill green">Triton • MoE • Evals • SRE Ops</span>
         </div>
         <h1>07. Triton Kernels, Quality Evals, MoE, Parallelism &amp; SRE Operations</h1>
         <p>
-          <strong>Reference Basis:</strong> Synthesized from
-          <a href="https://github.com/elizabetht/100-days-of-inference" target="_blank" rel="noopener"><em>100 Days of Inference</em></a>
-          (Philip Kiely's <em>Inference Engineering</em>) and
-          <a href="https://github.com/RitOnchain/llm-inference-engineering" target="_blank" rel="noopener">RitOnchain Parts 4–6</a>,
-          implemented in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/07_kernels_quality_evals_and_moe.ipynb" target="_blank" rel="noopener">07_kernels_quality_evals_and_moe.ipynb</a>,
+          Implement the final layer in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/07_kernels_quality_evals_and_moe.ipynb" target="_blank" rel="noopener">07_kernels_quality_evals_and_moe.ipynb</a>,
           <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/moe_and_evals.py" target="_blank" rel="noopener">src/moe_and_evals.py</a>,
           <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/parallelism_calc.py" target="_blank" rel="noopener">src/parallelism_calc.py</a>,
           and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/unit_economics.py" target="_blank" rel="noopener">src/unit_economics.py</a>.
         </p>
+
+        <div class="admonition tip">
+          <div class="admonition-title">Start from zero: optimize in a safe, repeatable order</div>
+          <p>Think in three layers: <strong>runtime</strong> does token computation, <strong>infrastructure</strong> places and routes work across GPUs, and <strong>tooling</strong> measures and explains behavior. A faster kernel cannot fix a queueing problem, so diagnose before changing code.</p>
+          <ol>
+            <li>Freeze a small workload: same model, prompts, output limit, GPU, and serving settings.</li>
+            <li>Measure a baseline: quality, TTFT, TPOT, throughput, peak memory, and tail latency.</li>
+            <li>Find the limiting resource. Weight or KV traffic suggests a memory problem; long queues suggest a capacity or batching problem; many tiny launches suggest dispatch overhead.</li>
+            <li>Change one thing that targets that limit, such as a fused Triton kernel, a smaller weight format, better batching, or multi-GPU sharding.</li>
+            <li>Repeat the same quality and performance tests. Keep the change only if it improves the intended metric without unacceptable quality or cost regressions.</li>
+            <li>After deployment, monitor SLOs and queue/cache health; keep a rollback path for a bad model or configuration.</li>
+          </ol>
+          <p><strong>MoE example:</strong> with gate scores <code>[0.1, 0.6, 0.2, 0.1]</code>, Top-2 routing sends a token to experts 2 and 3. Only those experts compute for that token, but the service still has to store or fetch the experts' weights and handle uneven routing across devices.</p>
+        </div>
 
         <h2>1. Custom OpenAI Triton Kernel Fusion (<code>@triton.jit</code> RMSNorm)</h2>
         <p>Unfused PyTorch RMSNorm launches separate GPU kernels for <code>pow(2)</code>, <code>mean</code>, <code>rsqrt</code>, and weight scaling—performing 3+ HBM round-trips. In Notebook 07, our <code>@triton.jit</code> kernel loads an entire row into SRAM registers once, computes variance in FP32, and writes normalized outputs back to HBM in <strong>1 single pass</strong> (typically 1.5×–3.0× faster on norm/activation ops).</p>
@@ -121,7 +131,78 @@ def fused_rmsnorm_kernel(X_ptr, W_ptr, Y_ptr, stride, N, eps, BLOCK: tl.constexp
           </div>
         </div>
 
-        <h2>5. Interactive SRE Incident Diagnostic Playbook &amp; Multimodal Profiles</h2>
+        <h2>5. Hardware interconnects and multimodal workloads</h2>
+        <p>The right interconnect depends on the communication pattern. A batch inside one GPU does not cross the network. Tensor parallelism exchanges collectives frequently, while pipeline parallelism transfers activations between stage boundaries. Multi-node data transfer requires the same careful diagnosis as GPU kernels.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Interconnect</th><th>Typical scope</th><th>Infrastructure decision</th></tr></thead>
+            <tbody>
+              <tr><td><strong>PCIe</strong></td><td>Host-to-GPU and many GPU-to-GPU machine layouts</td><td>Lower bandwidth/latency; avoid chatty tensor-parallel collectives.</td></tr>
+              <tr><td><strong>NVLink/NVSwitch</strong></td><td>Fast intra-node GPU fabrics</td><td>Prefer TP and frequent AllReduce within the NVLink domain.</td></tr>
+              <tr><td><strong>InfiniBand/RoCE RDMA</strong></td><td>Multi-node distributed serving</td><td>Place low-latency collectives and KV/activation transfers on dedicated fabrics.</td></tr>
+              <tr><td><strong>Ethernet</strong></td><td>Gateway traffic and general cluster networking</td><td>Separate control plane, API traffic, metrics, and optional storage/network fabrics.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li><strong>Vision-language:</strong> image tiles become a large prefill input and can create sudden KV memory demand.</li>
+          <li><strong>Speech agents:</strong> ASR, LLM, TTS, and transport latency share one end-to-end turn budget.</li>
+          <li><strong>Diffusion/video:</strong> denoising and temporal attention are compute-heavy rather than purely token-decode workloads.</li>
+          <li><strong>Embedding services:</strong> batching and vector throughput matter more than first-token streaming.</li>
+        </ul>
+
+        <h2>6. Public benchmark and teardown checklist</h2>
+        <p>A public result is useful only when the workload and system are reproducible. Report a method, not just a largest throughput number.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Report field</th><th>Required detail</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Model</strong></td><td>Exact model, revision/commit, precision, quantization method, and context limit</td></tr>
+              <tr><td><strong>Hardware</strong></td><td>GPU model/count, VRAM, CPU, RAM, interconnect, and cloud region</td></tr>
+              <tr><td><strong>Engine</strong></td><td>Runtime/version, kernel/backend, CUDA version, and serving flags</td></tr>
+              <tr><td><strong>Workload</strong></td><td>Prompt/output distributions, dataset, batching, concurrency, and duration</td></tr>
+              <tr><td><strong>Load model</strong></td><td>Open-loop arrival rate versus closed-loop concurrency, warm-up, and measurement window</td></tr>
+              <tr><td><strong>Metrics</strong></td><td>TTFT/P95/P99, TPOT/ITL, E2E, throughput, goodput, utilization, and OOM/preemption count</td></tr>
+              <tr><td><strong>Quality</strong></td><td>Task-eval, perplexity/KL where relevant, and exact acceptance criteria</td></tr>
+              <tr><td><strong>Economics</strong></td><td>GPU-hour cost and measured $/1M tokens or $/good request</td></tr>
+              <tr><td><strong>Limitations</strong></td><td>Cold starts excluded/included, network traffic, cache warm/cold state, and any failed runs</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="formula-box">
+          Reproducible teardown: baseline → same workload → report P50/P95/P99 → change one variable → repeat at least three runs → report median and range → retain raw JSON/logs → state whether quality or SLOs changed.
+        </div>
+        <p>Use <a href="../../benchmarks/benchmark-report-template.md">the publishable benchmark report template</a> and the following one-variable benchmark sequence:</p>
+        <pre class="code-pre" data-lang="Open-loop benchmark and distributed lab"># Against a running vLLM server
+python src/open_loop_benchmark.py \
+  --base-url http://localhost:8000/v1 \
+  --model Qwen/Qwen2.5-0.5B-Instruct \
+  --arrival-rate 2.0 \
+  --duration 60 \
+  --max-tokens 64
+
+# CPU/Gloo single-node collective demo
+torchrun --nproc_per_node=2 src/distributed_inference_demo.py --backend gloo
+
+# Multi-GPU NCCL collective demo on a CUDA cluster
+torchrun --nproc_per_node=8 src/distributed_inference_demo.py --backend nccl
+
+# Inspect GPU topology and peer access
+python src/hardware_interconnect_lab.py --payload-mib 64</pre>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Hands-on module</th><th>What to change</th><th>Result to capture</th></tr></thead>
+            <tbody>
+              <tr><td><code>src/distributed_inference_demo.py</code></td><td>World size, CPU/Gloo or GPU/NCCL, payload size</td><td>Collective correctness and latency</td></tr>
+              <tr><td><code>src/hardware_interconnect_lab.py</code></td><td>GPU count and placement</td><td>CUDA peer access, GPU memory and clocks</td></tr>
+              <tr><td><code>src/modality_lab.py</code></td><td>Image tile count or voice-stage milliseconds</td><td>Visual token volume and end-to-end turn budget</td></tr>
+              <tr><td><code>src/open_loop_benchmark.py</code></td><td>Arrival rate, batching, model, or cache state</td><td>P95 TTFT/TPOT and completed throughput</td></tr>
+              <tr><td><code>benchmarks/benchmark-report-template.md</code></td><td>Hardware/workload fields and baseline/change results</td><td>Publishable, reproducible teardown</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>7. Interactive SRE Incident Diagnostic Playbook &amp; Multimodal Profiles</h2>
         <div class="card" style="margin:1rem 0;">
           <h3>Click a Production Symptom to Diagnose PromQL &amp; Remediation</h3>
           <div id="sre-symptom-btns" class="pipeline-steps"></div>

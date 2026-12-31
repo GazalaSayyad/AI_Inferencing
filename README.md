@@ -25,6 +25,35 @@ flowchart LR
 
 All notebooks use ungated open-source models (default: `Qwen/Qwen2.5-0.5B-Instruct`)—no Hugging Face access token required.
 
+## AI Infrastructure Engineer Roadmap
+
+This repository covers the following production learning path:
+
+1. **Systems and GPU foundations** — CPU/GPU memory, HBM, SRAM, Tensor Cores, and roofline limits.
+2. **Transformer inference physics** — tokenization, prefill, decode, KV creation, sampling, and attention.
+3. **Modern serving engines and batching** — static/continuous batching, chunked prefill, vLLM and serving APIs.
+4. **KV cache and memory** — GQA/MQA/MLA, paging, prefix caching, KV compression, and cache-aware routing.
+5. **Quantization and compression** — FP16/FP8/INT8/INT4 formats, quality regression, Safetensors and ONNX.
+6. **Kernel-level engineering** — fused kernels, Triton, HBM traffic, kernel launch overhead, and profiling.
+7. **Distributed inference and parallelism** — TP, PP, DP, EP, collectives, NVLink, and prefill/decode disaggregation.
+8. **Speculative decoding** — prompt lookup, draft/target, Medusa/EAGLE concepts, acceptance rate and verification cost.
+9. **Multimodal and hardware interconnects** — VLM, speech, embedding and diffusion workloads plus PCIe, NVLink and RDMA.
+10. **Cluster orchestration and GPU scheduling** — Kubernetes placement, health checks, autoscaling, queues and rollout safety.
+11. **AI gateway, routing and observability** — cache-aware routing, Prometheus metrics, distributed traces and SLOs.
+12. **Public benchmarks and teardowns** — reproducible open-loop workloads, tail latency, quality gates and cost reports.
+
+## Hands-On Infrastructure Artifacts
+
+- [`deploy/kubernetes/vllm-deployment.yaml`](deploy/kubernetes/vllm-deployment.yaml) — Kubernetes GPU Deployment and Service.
+- [`deploy/monitoring/prometheus-vllm.yaml`](deploy/monitoring/prometheus-vllm.yaml) — vLLM Pod discovery and scraping.
+- [`deploy/monitoring/grafana-vllm-dashboard.json`](deploy/monitoring/grafana-vllm-dashboard.json) — queue, KV, prefix, TTFT and TPOT dashboard.
+- [`src/infrastructure_lab.py`](src/infrastructure_lab.py) — cache-aware routing and Poisson arrivals.
+- [`src/open_loop_benchmark.py`](src/open_loop_benchmark.py) — async open-loop HTTP benchmark.
+- [`src/distributed_inference_demo.py`](src/distributed_inference_demo.py) — Gloo/NCCL AllReduce collective exercise.
+- [`src/hardware_interconnect_lab.py`](src/hardware_interconnect_lab.py) — GPU topology and peer-access inspection.
+- [`src/modality_lab.py`](src/modality_lab.py) — VLM visual-token and voice-turn budget models.
+- [`benchmarks/benchmark-report-template.md`](benchmarks/benchmark-report-template.md) — publishable benchmark teardown template.
+
 **Run and save GPU results:** Each notebook requests a Colab T4 GPU and checks for CUDA before running its GPU benchmarks. In Colab, choose **Runtime → Change runtime type → T4 GPU**, reconnect or restart the session, and run all cells from the top. Confirm the setup output reports the actual GPU (for example, `Tesla T4`). CPU baselines, file-format inspection, Python simulations, and plotting are intentionally CPU-side and are labeled in the notebooks. After a successful run, download the executed `.ipynb` and commit it to `notebooks/` so GitHub displays the saved outputs.
 
 | Step | Notebook | Topics & Visualizations | Colab |
@@ -84,13 +113,18 @@ If you rename the repository, update the Colab links in the README, notebooks, a
 
 ---
 
-## Synthesized References
+For each numbered notebook, read the matching chapter first, run the notebook from top to bottom on a T4, save the output-bearing notebook, and then use the chapter checkpoint on the [documentation home page](docs/index.html) to verify what you learned before continuing.
+
+## References
 
 - Google Cloud & NVIDIA Community Learning Path: *Foundations of Inference* & *Performance Metrics*
-- Google Cloud AI Inference Blogs: *Efficient Frontier of LLM Inference*, *GKE Inference Gateway (`llm-d`)*, and *Prefill-Decode Disaggregation*
+- [Google Cloud: Five techniques to reach the efficient frontier of LLM inference](https://cloud.google.com/blog/topics/developers-practitioners/five-techniques-to-reach-the-efficient-frontier-of-llm-inference) — additional reading for routing, prefill/decode disaggregation, quantization, prefix-aware routing, and speculative decoding.
 - Google Developers / NVIDIA: *Choosing the Right Format for Your AI Model*
-- [100 Days of Inference](https://github.com/elizabetht/100-days-of-inference) & *Inference Engineering* (Philip Kiely)
+- [Modular: Training vs. Inference](https://handbook.modular.com/llm-inference-basics/training-inference-differences/) — use in Step 01 to distinguish model preparation from repeated production inference.
+- [Daily Dose of Data Science: LLM Inference and Optimization](https://www.dailydoseofds.com/llmops-crash-course-part-13/) — review the metric definitions and prefill/decode distinction alongside Steps 01–02.
+- [RitOnchain: Part 0 Foundations](https://github.com/RitOnchain/llm-inference-engineering/tree/main/part-0-foundations) — optional math ramp covering linear algebra, sampling, number formats, transformer math, hardware, and queueing.
+- [100 Days of Inference](https://github.com/elizabetht/100-days-of-inference/tree/main) — use its runtime-to-infrastructure-to-tooling progression as a companion to Steps 01–07.
+- [Outcome School: LLM Inference Optimization](https://outcomeschool.com/blog/llm-inference-optimization) — follow its linked explainers while studying KV cache, PagedAttention, FlashAttention, GQA, and speculative decoding in Steps 04–05.
+- [O'Reilly: LLM Alignment and Reinforcement Learning](https://github.com/sinanuozdemir/oreilly-llm-rl-alignment/tree/main) — optional upstream study of RLHF, RLAIF, reward modeling, DPO, and GRPO; alignment changes model behavior, while this tutorial focuses on inference and serving.
 - [LLM Inference Engineering](https://github.com/RitOnchain/llm-inference-engineering) (`part-2-serving-engines`, Marlin kernels, RadixAttention, NCCL collectives & Unit Economics)
-- Modular: *LLM Inference Handbook*
-- Outcome School (Amit Shekhar): *LLM Inference Optimization*
 - Eason Huang: *Building an LLM Inference Engine from Scratch*
