@@ -6,41 +6,15 @@ import argparse
 import asyncio
 import json
 import time
-from typing import Any, Dict, Optional, Set, Tuple
-from urllib.parse import urlsplit, urlunsplit
+from typing import Any, Dict, Optional, Tuple
 
 import aiohttp
 
+INFERENCE_BASE_URL = "http://127.0.0.1:8000/v1"
 
-def validate_base_url(base_url: str, allowed_hosts: Optional[Set[str]] = None) -> str:
-    """Restrict benchmark requests to an explicitly allowed HTTP(S) host."""
-    try:
-        parsed = urlsplit(base_url)
-        hostname = parsed.hostname
-        parsed.port
-    except ValueError as exc:
-        raise ValueError("Invalid inference endpoint URL") from exc
 
-    if (
-        parsed.scheme not in {"http", "https"}
-        or hostname is None
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise ValueError("Endpoint must be an HTTP(S) URL without credentials, query, or fragment")
-
-    default_hosts = {"localhost", "127.0.0.1", "::1"}
-    hosts = allowed_hosts if allowed_hosts is not None else default_hosts
-    permitted_hosts = {host.rstrip(".").lower() for host in hosts}
-    if hostname.rstrip(".").lower() not in permitted_hosts:
-        raise ValueError(
-            f"Endpoint host {hostname!r} is not allowed; pass --allow-host with the exact host to opt in"
-        )
-
-    path = parsed.path.rstrip("/")
-    return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+def completion_endpoint() -> str:
+    return f"{INFERENCE_BASE_URL}/chat/completions"
 
 
 def parse_stream_event(data: str) -> Tuple[Optional[str], Optional[int]]:
@@ -62,7 +36,6 @@ async def iter_sse_data(content: Any):
 
 async def send_request(
     session: aiohttp.ClientSession,
-    base_url: str,
     model: str,
     prompt: str,
     max_tokens: int,
@@ -80,7 +53,7 @@ async def send_request(
         "stream_options": {"include_usage": True},
     }
     async with session.post(
-        f"{base_url.rstrip('/')}/chat/completions",
+        completion_endpoint(),
         json=payload,
         allow_redirects=False,
     ) as resp:
@@ -112,7 +85,6 @@ async def send_request(
 
 
 async def run_open_loop(
-    base_url: str,
     model: str,
     arrival_rate: float,
     duration: float,
@@ -133,7 +105,16 @@ async def run_open_loop(
             if now >= duration:
                 break
             await asyncio.sleep(max(0, now - (time.monotonic() - loop_started)))
-            tasks.append(asyncio.create_task(send_request(session, base_url, model, "Explain open-loop LLM load testing.", max_tokens)))
+            tasks.append(
+                asyncio.create_task(
+                    send_request(
+                        session,
+                        model,
+                        "Explain open-loop LLM load testing.",
+                        max_tokens,
+                    )
+                )
+            )
         return await asyncio.gather(*tasks)
 
 
@@ -146,24 +127,14 @@ def percentile(values: list[float], percentile: float) -> Optional[float]:
 
 async def main_async() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--base-url", default="http://localhost:8000/v1")
     parser.add_argument("--model", default="Qwen/Qwen2.5-0.5B-Instruct")
     parser.add_argument("--arrival-rate", type=float, default=2.0)
     parser.add_argument("--duration", type=float, default=30.0)
     parser.add_argument("--max-tokens", type=int, default=64)
-    parser.add_argument(
-        "--allow-host",
-        action="append",
-        default=[],
-        metavar="HOST",
-        help="explicitly allow a non-loopback endpoint hostname (repeatable)",
-    )
     args = parser.parse_args()
 
-    allowed_hosts = {"localhost", "127.0.0.1", "::1", *args.allow_host}
-    base_url = validate_base_url(args.base_url, allowed_hosts)
     wall_started = time.monotonic()
-    rows = await run_open_loop(base_url, args.model, args.arrival_rate, args.duration, args.max_tokens)
+    rows = await run_open_loop(args.model, args.arrival_rate, args.duration, args.max_tokens)
     wall_s = time.monotonic() - wall_started
     ttft = [r["ttft_ms"] for r in rows]
     tpot = [r["tpot_ms"] for r in rows if r["tpot_ms"] is not None]

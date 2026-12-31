@@ -433,9 +433,10 @@ curl http://localhost:8000/metrics | grep -E "vllm:(gpu_cache_usage_perc|num_req
         <p>The repository includes runnable local simulations and deployment configuration for the cluster topics.</p>
         <pre class="code-pre" data-lang="Hands-on commands"># Cache-aware routing and Poisson arrival simulation
 python -c "from src.infrastructure_lab import *; import sys; sys.path.insert(0,'src')"
-python src/open_loop_benchmark.py --base-url http://localhost:8000/v1 --arrival-rate 2 --duration 30
-# For a remote cluster, explicitly allow its hostname:
-python src/open_loop_benchmark.py --base-url http://vllm.example:8000/v1 --allow-host vllm.example
+# For a remote cluster, run this in one terminal:
+kubectl port-forward service/vllm-t4 8000:8000
+# In another terminal, run the benchmark (also works with a local vLLM server):
+python src/open_loop_benchmark.py --arrival-rate 2 --duration 30
 
 # Hardware topology
 python src/hardware_interconnect_lab.py --payload-mib 64

@@ -4,36 +4,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from open_loop_benchmark import parse_stream_event, percentile, validate_base_url
+from open_loop_benchmark import (
+    completion_endpoint,
+    parse_stream_event,
+    percentile,
+)
 
 
 class TestOpenLoopBenchmark(unittest.TestCase):
-    def test_loopback_endpoint_is_allowed_by_default(self):
+    def test_requests_are_pinned_to_loopback_inference_endpoint(self):
         self.assertEqual(
-            validate_base_url("http://localhost:8000/v1/"),
-            "http://localhost:8000/v1",
+            completion_endpoint(),
+            "http://127.0.0.1:8000/v1/chat/completions",
         )
-
-    def test_remote_endpoint_requires_explicit_host_allowlist(self):
-        with self.assertRaises(ValueError):
-            validate_base_url("https://inference.example/v1")
-        self.assertEqual(
-            validate_base_url(
-                "https://inference.example/v1/",
-                {"inference.example"},
-            ),
-            "https://inference.example/v1",
-        )
-
-    def test_rejects_non_http_urls_credentials_and_query_strings(self):
-        invalid_urls = (
-            "file:///etc/passwd",
-            "http://user:password@localhost:8000/v1",
-            "http://localhost:8000/v1?redirect=example",
-        )
-        for url in invalid_urls:
-            with self.subTest(url=url), self.assertRaises(ValueError):
-                validate_base_url(url)
 
     def test_stream_usage_and_delta_are_parsed(self):
         content, completion_tokens = parse_stream_event(
