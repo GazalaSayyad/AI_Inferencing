@@ -16,9 +16,10 @@ spec:
         prometheus.io/port: "8000"
         prometheus.io/path: "/metrics"
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: vllm
-          image: vllm/vllm-openai:latest
+          image: vllm/vllm-openai:v0.8.5
           args:
             - "--model"
             - "Qwen/Qwen2.5-0.5B-Instruct"
@@ -42,6 +43,7 @@ spec:
               nvidia.com/gpu: "1"
               cpu: "4"
               memory: "12Gi"
+              ephemeral-storage: "8Gi"
             limits:
               nvidia.com/gpu: "1"
               cpu: "8"
