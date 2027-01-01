@@ -38,7 +38,7 @@
         {
           label: "1. Gateway & llm-d",
           step: "Chapter 06 • Google Cloud llm-d",
-          summary: "Prefix-aware L7 Endpoint Picker hashes incoming system prompts and scrapes live Prometheus /metrics (KV% & waiting queue) to route requests to warm pods—cutting TTFT 35%–96%.",
+          summary: "Prefix-aware L7 Endpoint Picker hashes incoming system prompts and scrapes live Prometheus /metrics (KV% & waiting queue) to route requests to the pod that already holds their prefix in its KV cache, which lowers time to first token for prefix-heavy traffic.",
           files: "pages/06-serving-engines-and-cloud.html • src/vllm_e2e_client.py",
         },
         {
@@ -140,7 +140,7 @@
       const INFO = {
         len: {
           title: "Bytes [0 .. 8): 64-bit Little-Endian Header Length (N)",
-          body: "struct.unpack('<Q', f.read(8))[0] reads an unsigned 64-bit integer N. No Python pickle opcodes, no __reduce__ arbitrary code execution, and bounded max header size.",
+          body: "struct.unpack('<Q', f.read(8))[0] reads an unsigned 64-bit integer N. It is just a number: nothing in the file is executed when it is loaded, unlike a pickle.",
         },
         json: {
           title: "Bytes [8 .. 8+N): UTF-8 JSON Tensor Directory",
@@ -148,7 +148,7 @@
         },
         buf: {
           title: "Bytes [8+N .. EOF): Raw Aligned Tensor Payloads (mmap)",
-          body: "Contiguous little-endian weight buffers aligned for zero-copy POSIX mmap(). The OS maps pages directly from NVMe/page cache into tensor storage—2x–10x faster cold starts than torch.load().",
+          body: "Contiguous little-endian weight buffers aligned for zero-copy POSIX mmap(). The OS maps pages of the file directly into memory, so tensors are available without first copying the whole file, which shortens cold starts compared with unpickling a .bin file.",
         },
       };
       const show = (k) => {
@@ -262,11 +262,11 @@
         label: "KV Preemption Storm",
         alert: "rate(vllm:num_preemptions_total[1m]) > 0",
         cause: "Continuous batching admitted too many concurrent long-context requests, hitting 100% physical blocks in PagedKVPool.",
-        fix: "Lower --max-num-seqs, enable --kv-cache-dtype fp8, raise --gpu-memory-utilization (if headroom exists), and configure gateway admission control at 85% KV occupancy.",
+        fix: "Lower --max-num-seqs, raise --gpu-memory-utilization if the GPU has headroom, consider --kv-cache-dtype fp8 where supported, and have the gateway stop sending new requests to a replica whose KV cache is nearly full.",
       },
       {
         label: "P99 TPOT / ITL Spike",
-        alert: "histogram_quantile(0.99, vllm:time_per_output_token_seconds_bucket) > 0.05",
+        alert: "histogram_quantile(0.99, sum by (le) (rate(vllm:inter_token_latency_seconds_bucket[5m]))) > 0.05",
         cause: "Large 8K–32K incoming prefill requests are monopolizing GPU Tensor Cores and stalling active streaming decode batches.",
         fix: "Enable --enable-chunked-prefill with --max-num-batched-tokens 512, or move to Prefill-Decode Disaggregation (llm-d).",
       },
@@ -278,7 +278,7 @@
       },
       {
         label: "Low MBU at Small Batch",
-        alert: "Achieved HBM BW < 35% of hardware peak during decode",
+        alert: "Decode throughput far below what memory bandwidth allows (tok/s x model bytes much less than GB/s of the GPU)",
         cause: "Unfused Python/PyTorch ops + CPU kernel dispatch latency dominate short GPU kernels (or naive W4A16 dequantization writes FP16 to HBM).",
         fix: "Enable CUDA Graphs (remove --enforce-eager in prod), fuse RMSNorm/RoPE via Triton, and use Marlin W4A16 register-fused kernels.",
       },

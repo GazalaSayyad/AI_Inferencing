@@ -33,9 +33,42 @@
         </div>
         <h1>03. Model Formats, Quantization &amp; Marlin Kernels</h1>
         <p>
-          Compare formats and quantization in
+          A model is a very large set of numbers saved in a file. Two separate choices decide how it behaves in production:
+          the <strong>file format</strong> (how the numbers are arranged on disk) and the <strong>precision</strong> (how many bits each number uses).
+          This chapter covers both, and explains why fewer bits only make the model faster when the GPU code is written for them. Try it in
           <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/03_model_formats_and_quantization.ipynb" target="_blank" rel="noopener">03_model_formats_and_quantization.ipynb</a>.
         </p>
+
+        <div class="admonition tip">
+          <div class="admonition-title">What you will learn</div>
+          <ol>
+            <li>Which model file formats exist, which are safe to load, and when to choose each.</li>
+            <li>What is inside a <code>.safetensors</code> file and why it loads quickly.</li>
+            <li>How much GPU memory a model needs at each precision.</li>
+            <li>How quantization works, and the main methods: GPTQ, AWQ, NF4, SmoothQuant, FP8.</li>
+            <li>Why a naive 4-bit runtime can be slower than FP16, and how fused kernels such as Marlin fix that.</li>
+          </ol>
+        </div>
+
+        <h2>Key terms used in this chapter</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Term</th><th>Plain-language meaning</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Checkpoint</strong></td><td>The saved file (or files) containing a model's weights.</td></tr>
+              <tr><td><strong>Serialization</strong></td><td>Writing in-memory data to a file. The format decides how.</td></tr>
+              <tr><td><strong>Pickle</strong></td><td>Python's general object-saving format. Loading a pickle can run code hidden in the file, so it is unsafe for files you do not trust.</td></tr>
+              <tr><td><strong>mmap (memory map)</strong></td><td>Letting the operating system map a file straight into memory so data is read only when touched, without an extra copy.</td></tr>
+              <tr><td><strong>Precision</strong></td><td>How many bits store each number: FP32 = 32 bits (4 bytes), FP16 = 16 bits (2 bytes), INT8 = 8 bits, INT4 = 4 bits.</td></tr>
+              <tr><td><strong>Quantization</strong></td><td>Storing numbers with fewer bits. It saves memory and introduces a small rounding error.</td></tr>
+              <tr><td><strong>PTQ (post-training quantization)</strong></td><td>Quantizing a model that is already trained, with no further training.</td></tr>
+              <tr><td><strong>Calibration data</strong></td><td>A small set of sample prompts run through the model so the quantizer can see typical values.</td></tr>
+              <tr><td><strong>W4A16 / W8A8</strong></td><td>Shorthand for weight bits and activation bits. W4A16 = 4-bit weights, 16-bit activations.</td></tr>
+              <tr><td><strong>Dequantization</strong></td><td>Turning the small stored integers back into normal floating-point numbers for the math.</td></tr>
+              <tr><td><strong>Kernel</strong></td><td>One function that runs on the GPU. A <em>fused</em> kernel does several steps in one pass over the data.</td></tr>
+            </tbody>
+          </table>
+        </div>
 
         <aside class="card">
           <h2>Start from zero: what quantization changes</h2>
@@ -49,23 +82,26 @@
           <p>Rounding introduces error, and a smaller checkpoint is not automatically faster unless the runtime has an efficient kernel for that format.</p>
         </aside>
 
-        <h2>1. AI Inference Format Decision Matrix</h2>
+        <h2>1. Model File Formats: Which One and Why</h2>
+        <p>Start with the format, because it decides which runtime can load the model and whether loading it is safe.</p>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Format</th><th>Internal Layout</th><th>Security</th><th>Target &amp; Why Choose It</th></tr></thead>
             <tbody>
-              <tr><td><strong>PyTorch <code>.bin</code></strong></td><td>Python <code>pickle</code> bytecode + raw zip</td><td><strong>Unsafe</strong> (RCE via <code>__reduce__</code>)</td><td>Legacy checkpoints only; never load untrusted weights</td></tr>
+              <tr><td><strong>PyTorch <code>.bin</code></strong></td><td>Python <code>pickle</code> bytecode + raw zip</td><td><strong>Unsafe</strong>: loading can execute code embedded in the file</td><td>Legacy checkpoints only; never load untrusted weights</td></tr>
               <tr><td><strong>Safetensors</strong></td><td>8-byte <code>uint64</code> len + UTF-8 JSON header + raw buffers</td><td><strong>Safe</strong> (data-only)</td><td>Default for Hugging Face, PyTorch &amp; vLLM; zero-copy <code>mmap</code> lazy loading</td></tr>
               <tr><td><strong>ONNX</strong></td><td>Protobuf static computation graph IR</td><td>Safe</td><td>Cross-platform C++/Rust/Edge/CPU via ONNX Runtime</td></tr>
               <tr><td><strong>GGUF</strong></td><td>Single-file metadata + quantized tensor blocks (K-quants)</td><td>Safe</td><td>Local CPU / Apple Silicon / hybrid GPU via <code>llama.cpp</code> (<code>Q4_K_M</code>)</td></tr>
-              <tr><td><strong>TensorRT-LLM</strong></td><td>AOT hardware-compiled fused CUDA plugins</td><td>Safe</td><td>Peak throughput on fixed NVIDIA GPU clusters (T4/A100/H100)</td></tr>
+              <tr><td><strong>TensorRT-LLM</strong></td><td>An "engine" compiled ahead of time for one specific GPU model</td><td>Safe</td><td>Peak throughput on fixed NVIDIA GPU clusters (T4/A100/H100)</td></tr>
             </tbody>
           </table>
         </div>
 
-        <h2>2. Interactive Safetensors Binary Header Inspector &amp; ONNX Parity</h2>
+        <h2>2. Inside a Safetensors File (and a Quick ONNX Export)</h2>
         <p>
-          Unlike Python <code>pickle</code>, a <code>.safetensors</code> file has a deterministic 3-region binary layout that enables zero-copy <code>mmap</code> cold starts. Click any byte region below to inspect how Notebook 03 parses <code>Qwen2.5-0.5B</code> headers:
+          A <code>.safetensors</code> file contains only data, in three fixed parts: 8 bytes giving the header length, a JSON header listing every tensor's
+          name, type, shape and position, and then the raw numbers. Because nothing in it is executable it is safe to load, and because the layout is known
+          in advance the operating system can memory-map it, so a server starts without copying the whole file into RAM first. Click a part to see how Notebook 03 reads it:
         </p>
 
         <div id="interactive-formats" class="card" style="margin:1rem 0;">
@@ -88,10 +124,12 @@ with open("model.safetensors", "rb") as f:
 with safe_open("model.safetensors", framework="pt", device="cpu") as sf:
     w = sf.get_tensor("model.layers.0.mlp.gate_proj.weight")</pre>
 
-        <p>Notebook 03 and <code>tests/test_e2e_local.py</code> also export a SwiGLU block via <code>torch.onnx.export(..., opset_version=17, dynamo=False)</code> and verify numerical parity against <code>onnxruntime</code> (<code>max_diff &lt; 1e-4</code>).</p>
+        <p><strong>ONNX</strong> takes a different approach: it saves the weights <em>and</em> the computation graph, so a non-Python runtime can execute the model. Notebook 03 exports one MLP block with <code>torch.onnx.export</code>, runs it in ONNX Runtime, and checks that the outputs match PyTorch to within <code>1e-4</code>.</p>
 
-        <h2>3. Interactive Model Weights VRAM Calculator</h2>
-        <p>Because Decode is memory-bandwidth-bound, shrinking weights from <code>FP16 (2 B/param)</code> to <code>INT8/FP8 (1 B)</code> or <code>4-bit (0.55 B)</code> cuts HBM weight traffic directly while fitting larger models onto single GPUs:</p>
+        <h2>3. How Much GPU Memory Do the Weights Need?</h2>
+        <p>The rule is simple: <strong>weight memory = number of parameters × bytes per parameter</strong>. A 7-billion-parameter model needs about 14 GB in FP16 (2 bytes each) and about 3.9 GB at 4 bits.
+        The "~0.55 bytes" used for 4-bit formats is slightly more than 0.5 because each group of weights also stores a scale.</p>
+        <p>Fewer bytes help twice. The model <strong>fits</strong> on a smaller GPU, and, because decode is limited by memory bandwidth (Chapter 01), there are fewer bytes to read for every generated token.</p>
 
         <div class="card" style="margin:1rem 0;">
           <div class="controls-bar">
@@ -125,21 +163,35 @@ with safe_open("model.safetensors", framework="pt", device="cpu") as sf:
           <div class="chart-wrap"><canvas id="vram-canvas" width="560" height="210"></canvas></div>
         </div>
 
-        <h2>4. Post-Training Quantization (PTQ) &amp; SmoothQuant</h2>
+        <h2>4. Quantization Methods</h2>
+        <p>The "start from zero" example above rounds every weight to the nearest step. That is fine at 8 bits and too lossy at 4 bits. The methods below are smarter ways to choose the rounding so that quality survives:</p>
         <ul>
-          <li><strong>GPTQ (W4A16):</strong> Minimizes layer-wise reconstruction error <code>||WX − ŴX||²</code> sequentially using inverse Hessian approximations from calibration prompts.</li>
-          <li><strong>AWQ (Activation-Aware Weight Quantization):</strong> Protects the ~1% salient weight channels tied to large activation magnitudes by scaling those channels up before 4-bit rounding—avoiding mixed-precision hardware complexity.</li>
-          <li><strong>NF4 (NormalFloat 4-bit):</strong> Information-theoretically optimal quantile bins for zero-mean Gaussian weights (paired with double quantization in <code>bitsandbytes</code>).</li>
-          <li><strong>SmoothQuant (W8A8):</strong> Activations contain systematic outlier channels (e.g., 100× larger than median) that break naive INT8 scaling. SmoothQuant migrates variance from activations into weights: <code>Y = (X · diag(s)⁻¹)(diag(s) · W)</code>, unlocking 2× faster INT8×INT8 Tensor Core GEMMs.</li>
-          <li><strong>FP8 (E4M3 / E5M2):</strong> Native on NVIDIA Hopper (H100) &amp; Ada (L4)—doubles peak Tensor Core TFLOPS (H100 FP8 = <code>1,979 TFLOPS</code>) with near-FP16 perplexity.</li>
+          <li><strong>GPTQ</strong> (4-bit weights) works one layer at a time. It rounds weights one after another and adjusts the not-yet-rounded weights to cancel the error just introduced, so the layer's <em>output</em> <code>WX</code> stays close to the original on calibration data.</li>
+          <li><strong>AWQ (Activation-Aware Weight Quantization)</strong> observes that a small share of weights (about 1%) matter far more than the rest because they multiply large activations. It scales those weights up before rounding so they lose less precision, and scales the activations down to compensate. Everything stays 4-bit, which keeps the GPU code simple.</li>
+          <li><strong>NF4 (NormalFloat 4-bit)</strong> spaces its 16 levels unevenly: many levels near zero, where most weights are, and few at the extremes. It is the 4-bit format in the <code>bitsandbytes</code> library used in Notebook 03.</li>
+          <li><strong>SmoothQuant</strong> (8-bit weights <em>and</em> activations) solves a different problem: a few activation channels can be 100× larger than the rest, which ruins an 8-bit scale. It divides those channels by a factor <code>s</code> and multiplies the matching weights by <code>s</code>: <code>Y = (X · diag(s)⁻¹)(diag(s) · W)</code>. The result is mathematically identical, and both sides are now easy to quantize, so the whole multiplication can run in integers.</li>
+          <li><strong>FP8</strong> is an 8-bit <em>floating-point</em> format. Newer GPUs (H100, L4) compute in it directly, at about twice the FP16 peak rate (H100: 1,979 vs. 989 TFLOPS), usually with very little quality loss. The T4 does not support FP8.</li>
         </ul>
 
-        <h2>5. Why Naive W4A16 Fails vs. Marlin Fused Dequantization</h2>
+        <h2>5. Why 4-Bit Is Not Automatically Faster: Fused Kernels (Marlin)</h2>
+        <p>The GPU's Tensor Cores cannot multiply 4-bit integers by 16-bit activations directly. The 4-bit weights must first be <strong>dequantized</strong> back to FP16. <em>Where</em> that happens decides whether quantization helps or hurts speed:</p>
         <div class="admonition warn">
-          <div class="admonition-title">The Dequantization HBM Trap</div>
-          If a naive runtime reads INT4 weights (<code>0.5 B</code>) from HBM, writes unpacked FP16 weights (<code>2 B</code>) back to HBM, and then invokes cuBLAS (reading <code>2 B</code> again), it moves <strong>4.5 Bytes/param</strong>—more HBM traffic than native FP16!
+          <div class="admonition-title">The dequantization trap</div>
+          A naive runtime reads the 4-bit weights from GPU memory (0.5 bytes each), writes the unpacked FP16 weights back to GPU memory (2 bytes), then reads them again for the multiplication (2 bytes). That is <strong>4.5 bytes of memory traffic per weight</strong>, more than the 2 bytes plain FP16 needs. The model got smaller and slower. Notebook 03 lets you measure this kind of effect with <code>bitsandbytes</code>.
         </div>
-        <p><strong>Marlin kernels</strong> reorder 4-bit weights offline into Tensor Core MMA fragment layouts, stream packed INT4 asynchronously into SRAM/registers via <code>cp.async</code>, and unpack + rescale directly inside registers right before <code>mma.sync</code>—delivering up to <strong>3.8× decode speedup</strong> over FP16.</p>
+        <p>A <strong>fused kernel</strong> avoids the round trip. <strong>Marlin</strong> is the best-known example. It arranges the 4-bit weights ahead of time in the order the Tensor Cores will need them, reads them from GPU memory still packed (0.5 bytes each), unpacks them <em>inside the chip's registers</em>, and multiplies immediately. Only the small packed weights ever cross the memory bus.</p>
+        <p>Its authors report close to the ideal 4× speed-up over FP16 for this matrix-multiply step (up to 3.87×) at batch sizes of about 16–32 tokens. That figure is for the kernel alone, measured on an NVIDIA A10; end-to-end gains are smaller.</p>
+
+        <div class="admonition tip">
+          <div class="admonition-title">Recap</div>
+          <ul>
+            <li>Use <strong>Safetensors</strong> by default. Never load an untrusted pickle <code>.bin</code>.</li>
+            <li>Weight memory = parameters × bytes per parameter. Quantization lowers the second number.</li>
+            <li>Quantization <strong>always</strong> saves memory. It saves <strong>time</strong> only when the runtime has a fused kernel for that format.</li>
+            <li>Every quantized model needs a <strong>quality check</strong> against the original (Chapter 07).</li>
+          </ul>
+          <p><strong>Now run</strong> <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/03_model_formats_and_quantization.ipynb" target="_blank" rel="noopener">Notebook 03</a>, then continue to Chapter 04.</p>
+        </div>
 
         <div id="mk-pager" class="mk-pager"></div>
       </article>

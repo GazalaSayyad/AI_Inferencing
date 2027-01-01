@@ -33,11 +33,44 @@
         </div>
         <h1>07. Triton Kernels, Quality Evals, MoE, Parallelism &amp; SRE Operations</h1>
         <p>
-          Implement the final layer in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/07_kernels_quality_evals_and_moe.ipynb" target="_blank" rel="noopener">07_kernels_quality_evals_and_moe.ipynb</a>,
-          <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/moe_and_evals.py" target="_blank" rel="noopener">src/moe_and_evals.py</a>,
-          <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/parallelism_calc.py" target="_blank" rel="noopener">src/parallelism_calc.py</a>,
+          The last chapter goes one level below the engine and one level above it. Below: the <strong>GPU kernels</strong> that do the arithmetic.
+          Above: <strong>quality checks</strong>, <strong>multi-GPU layouts</strong>, <strong>cost</strong> and <strong>operations</strong>.
+          Run the experiments in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/07_kernels_quality_evals_and_moe.ipynb" target="_blank" rel="noopener">07_kernels_quality_evals_and_moe.ipynb</a>.
+          The matching library code is <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/moe_and_evals.py" target="_blank" rel="noopener">src/moe_and_evals.py</a>,
+          <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/parallelism_calc.py" target="_blank" rel="noopener">src/parallelism_calc.py</a>
           and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/unit_economics.py" target="_blank" rel="noopener">src/unit_economics.py</a>.
         </p>
+
+        <div class="admonition tip">
+          <div class="admonition-title">What you will learn</div>
+          <ol>
+            <li>What kernel fusion is and how to write a fused kernel in Triton.</li>
+            <li>How to prove that an optimization did not damage answer quality (perplexity, KL divergence).</li>
+            <li>How Mixture-of-Experts models behave differently from dense models.</li>
+            <li>How tensor, pipeline, data and expert parallelism split a model across GPUs.</li>
+            <li>How to turn throughput into cost per million tokens.</li>
+            <li>How to write up a benchmark others can reproduce, and how to diagnose common production incidents.</li>
+          </ol>
+        </div>
+
+        <h2>Key terms used in this chapter</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Term</th><th>Plain-language meaning</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Kernel</strong></td><td>One function that runs on the GPU. Frameworks normally launch one kernel per operation.</td></tr>
+              <tr><td><strong>Kernel fusion</strong></td><td>Combining several operations into one kernel so data is read from and written to GPU memory once.</td></tr>
+              <tr><td><strong>Triton</strong></td><td>A Python-like language (from OpenAI) for writing GPU kernels without CUDA C++. Not the same thing as NVIDIA's Triton Inference Server.</td></tr>
+              <tr><td><strong>Perplexity</strong></td><td>How surprised a model is by real text. Lower is better. It should barely move after quantization.</td></tr>
+              <tr><td><strong>KL divergence</strong></td><td>A measure of how different two probability distributions are. 0 means identical next-token predictions.</td></tr>
+              <tr><td><strong>MoE (Mixture of Experts)</strong></td><td>A layer containing many sub-networks (experts); a small router sends each token to only a few of them.</td></tr>
+              <tr><td><strong>Collective (AllReduce, All-to-All)</strong></td><td>An operation in which several GPUs exchange and combine data. Each one is a point where GPUs wait for each other.</td></tr>
+              <tr><td><strong>NVLink / RDMA</strong></td><td>Fast GPU-to-GPU links inside one machine (NVLink) and fast networking between machines (RDMA over InfiniBand or Ethernet).</td></tr>
+              <tr><td><strong>Duty cycle</strong></td><td>The share of time a GPU is doing paid work. An idle GPU costs the same as a busy one.</td></tr>
+              <tr><td><strong>SRE</strong></td><td>Site reliability engineering: keeping a production service within its targets.</td></tr>
+            </tbody>
+          </table>
+        </div>
 
         <div class="admonition tip">
           <div class="admonition-title">Start from zero: optimize in a safe, repeatable order</div>
@@ -53,8 +86,11 @@
           <p><strong>MoE example:</strong> with gate scores <code>[0.1, 0.6, 0.2, 0.1]</code>, Top-2 routing sends a token to experts 2 and 3. Only those experts compute for that token, but the service still has to store or fetch the experts' weights and handle uneven routing across devices.</p>
         </div>
 
-        <h2>1. Custom OpenAI Triton Kernel Fusion (<code>@triton.jit</code> RMSNorm)</h2>
-        <p>Unfused PyTorch RMSNorm launches separate GPU kernels for <code>pow(2)</code>, <code>mean</code>, <code>rsqrt</code>, and weight scaling—performing 3+ HBM round-trips. In Notebook 07, our <code>@triton.jit</code> kernel loads an entire row into SRAM registers once, computes variance in FP32, and writes normalized outputs back to HBM in <strong>1 single pass</strong> (typically 1.5×–3.0× faster on norm/activation ops).</p>
+        <h2>1. Kernel Fusion: One Pass Instead of Several (Triton RMSNorm)</h2>
+        <p>RMSNorm (Chapter 01) is a small calculation: square each number, average, take the reciprocal square root, multiply. Written in ordinary PyTorch, each of those
+        is a separate GPU kernel, and each one reads the whole tensor from GPU memory and writes a whole result back. The arithmetic is trivial; the memory traffic is the cost.</p>
+        <p>A <strong>fused kernel</strong> loads each row once, does all the arithmetic while the numbers are in the chip's registers, and writes the result once.
+        Notebook 07 writes this kernel in Triton, checks that its output matches PyTorch, and times both on the T4. The kernel below runs once per row, in parallel:</p>
 
 <pre class="code-pre" data-lang="python • Notebook 07 (@triton.jit)">@triton.jit
 def fused_rmsnorm_kernel(X_ptr, W_ptr, Y_ptr, stride, N, eps, BLOCK: tl.constexpr):
@@ -66,14 +102,23 @@ def fused_rmsnorm_kernel(X_ptr, W_ptr, Y_ptr, stride, N, eps, BLOCK: tl.constexp
     rstd = tl.rsqrt(tl.sum(x * x, axis=0) / N + eps)
     tl.store(Y_ptr + row * stride + cols, x * rstd * w, mask=mask)</pre>
 
-        <h2>2. Quantization Quality Regression Evals (Perplexity &amp; KL-Div)</h2>
-        <p>Production engineering never ships INT4/FP8/INT8-KV on tok/s alone. <code>src/moe_and_evals.py</code> implements <code>compute_perplexity_from_logits()</code> and <code>compute_kl_divergence()</code> to verify <code>ΔPerplexity &lt; 0.1–0.3</code> and mean logit <code>KL(P_fp16 || P_quant) &lt; 0.02</code> alongside task-level JSON tool-calling &amp; GSM8K checks.</p>
-
-        <h2>3. Mixture-of-Experts (MoE) &amp; Multi-GPU Parallelism Calculator</h2>
+        <h2>2. Checking Quality: Perplexity and KL Divergence</h2>
+        <p>A faster model that gives worse answers is not an improvement. Every change that alters numbers (weight quantization, KV-cache quantization, a new kernel)
+        needs a quality comparison against the original, on the same inputs. Two inexpensive checks:</p>
         <ul>
-          <li><strong>MoE Memory-vs-Compute Trap:</strong> <code>DeepSeek-V3</code> activates 37B params per token (fast compute), yet all 671B weights must fit in GPU HBM! Notebook 07 builds a PyTorch <code>SparseMoELayer</code> showing how skewed Top-K routing creates GPU stragglers during <code>All-to-All</code> dispatch.</li>
-          <li><strong>Tensor Parallelism (TP):</strong> Splits intra-layer weights &amp; KV heads across GPUs; incurs <code>2 × L</code> <strong>AllReduce</strong> collectives per token (requires intra-node NVLink).</li>
-          <li><strong>Pipeline (PP) &amp; Data Parallelism (DP):</strong> PP splits layers across nodes via P2P Send/Recv (bubble fraction <code>(PP−1)/(M+PP−1)</code>); DP scales horizontally with zero cross-replica collectives behind a cache-aware L7 router.</li>
+          <li><strong>Perplexity</strong> asks: how well does the model predict real text? Compute it for the original and the changed model. The difference should be close to zero.</li>
+          <li><strong>KL divergence</strong> asks: at each position, how different are the two models' next-token probabilities? It compares the changed model directly with the original, so it catches shifts that perplexity can hide.</li>
+        </ul>
+        <p><code>src/moe_and_evals.py</code> implements both (<code>compute_perplexity_from_logits()</code>, <code>compute_kl_divergence()</code>), and Notebook 07 applies them to FP16 vs. INT8 vs. NF4.
+        There is no universal pass mark; teams set their own thresholds and add task-level tests (for example, does tool-calling JSON still parse?) before shipping.</p>
+
+        <h2>3. Mixture-of-Experts and Multi-GPU Parallelism</h2>
+        <p>Two situations force a model onto several GPUs: it is too large for one, or one cannot serve enough traffic. How you split it decides how much the GPUs must talk to each other.</p>
+        <ul>
+          <li><strong>Mixture-of-Experts (MoE):</strong> each token uses only a few experts, so the <em>compute</em> per token is small. <code>DeepSeek-V3</code> uses about 37B of its 671B parameters per token. But different tokens pick different experts, so <strong>all 671B must stay in GPU memory</strong>. Sizing an MoE model by its active parameters is a common mistake. When experts sit on different GPUs (<strong>expert parallelism, EP</strong>), popular experts create busy GPUs that the others wait for. Notebook 07 builds a small MoE layer and counts tokens per expert.</li>
+          <li><strong>Tensor parallelism (TP):</strong> every layer's weight matrices are split across GPUs. All GPUs work on every token and must combine their partial results twice per layer (an <strong>AllReduce</strong> after attention and another after the MLP): <code>2 × L</code> per generated token. This needs a very fast link, so keep a TP group inside one machine on NVLink.</li>
+          <li><strong>Pipeline parallelism (PP):</strong> the stack of layers is split: early layers on one GPU, later layers on the next. There is one hand-off per stage, so a slower link is acceptable, but a token still passes through every stage in turn.</li>
+          <li><strong>Data parallelism (DP):</strong> complete copies of the model, each serving its own requests. No communication between copies. This is how throughput is scaled, with a gateway (Chapter 06) in front.</li>
         </ul>
 
         <div id="interactive-ops" class="card" style="margin:1rem 0;">
@@ -93,11 +138,12 @@ def fused_rmsnorm_kernel(X_ptr, W_ptr, Y_ptr, stride, N, eps, BLOCK: tl.constexp
           <div id="par-advice" class="formula-box" style="margin:0;"></div>
         </div>
 
-        <h2>4. Unit Economics (<code>$/1M Tokens</code>) &amp; MoE Sizing</h2>
+        <h2>4. Unit Economics: Cost per Million Tokens</h2>
+        <p>All the optimizations in this course end up in one number: what it costs to produce tokens that meet your SLO.</p>
         <div class="formula-box">
           $/1M Tokens = (GPU_$/hr × Num_GPUs) ÷ (Goodput_tok/s × Duty_Cycle × 3600) × 1,000,000
         </div>
-        <p>Using <code>src/unit_economics.py</code>: a Cloud T4 (<code>$0.35/hr</code>) sustaining <code>1,200 tok/s</code> at <code>65%</code> diurnal utilization costs just <strong><code>$0.1246</code> per 1M output tokens</strong>. Doubling Goodput via PagedAttention + Prefix Caching + Quantization cuts serving cost directly in half.</p>
+        <p>Example with <code>src/unit_economics.py</code>: one T4 at an assumed <code>$0.35</code> per hour, producing <code>1,200 tok/s</code> of goodput and busy <code>65%</code> of the time, costs <strong><code>$0.1246</code> per 1M output tokens</strong>. Doubling goodput halves that. So does raising the duty cycle, because an idle GPU costs the same as a busy one. Prices vary by provider; the calculator uses example figures.</p>
 
         <div class="grid-2" style="margin:1rem 0;">
           <div class="card">
@@ -119,7 +165,7 @@ def fused_rmsnorm_kernel(X_ptr, W_ptr, Y_ptr, stride, N, eps, BLOCK: tl.constexp
           <div class="card">
             <h3>Sparse MoE Memory Calculator</h3>
             <div class="controls-bar">
-              <div class="control-group"><label for="moe-model">MoE Model</label><select id="moe-model"><option value="46.7|12.9|8|2">Mixtral-8x7B</option><option value="57.4|14.3|64|8">Qwen2.5-MoE-57B</option><option value="671|37|256|8" selected>DeepSeek-V3</option></select></div>
+              <div class="control-group"><label for="moe-model">MoE Model</label><select id="moe-model"><option value="46.7|12.9|8|2">Mixtral-8x7B</option><option value="57.4|14.3|64|8">Qwen2-57B-A14B</option><option value="671|37|256|8" selected>DeepSeek-V3</option></select></div>
               <div class="control-group"><label for="moe-prec">Precision</label><select id="moe-prec"><option value="2">BF16 (2 B)</option><option value="1" selected>FP8 (1 B)</option><option value="0.55">4-bit (~0.55 B)</option></select></div>
               <div class="control-group"><label for="moe-gpus">EP×TP <strong id="moe-gpus-val">8 GPUs</strong></label><input id="moe-gpus" type="range" min="1" max="32" step="1" value="8" /></div>
             </div>
@@ -172,7 +218,7 @@ def fused_rmsnorm_kernel(X_ptr, W_ptr, Y_ptr, stride, N, eps, BLOCK: tl.constexp
         <div class="formula-box">
           Reproducible teardown: baseline → same workload → report P50/P95/P99 → change one variable → repeat at least three runs → report median and range → retain raw JSON/logs → state whether quality or SLOs changed.
         </div>
-        <p>Use <a href="../../benchmarks/benchmark-report-template.md">the publishable benchmark report template</a> and the following one-variable benchmark sequence:</p>
+        <p>Use <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/benchmarks/benchmark-report-template.md" target="_blank" rel="noopener">the benchmark report template</a> and the following one-variable benchmark sequence:</p>
         <pre class="code-pre" data-lang="Open-loop benchmark and distributed lab"># Against a running vLLM server
 python src/open_loop_benchmark.py \
   --base-url http://localhost:8000/v1 \
@@ -202,7 +248,8 @@ python src/hardware_interconnect_lab.py --payload-mib 64</pre>
           </table>
         </div>
 
-        <h2>7. Interactive SRE Incident Diagnostic Playbook &amp; Multimodal Profiles</h2>
+        <h2>7. Incident Playbook and Multimodal Workloads</h2>
+        <p>Each button is a symptom you might see on a dashboard. For each: the alert that detects it, the usual cause, and what to change. Metric names follow current vLLM releases.</p>
         <div class="card" style="margin:1rem 0;">
           <h3>Click a Production Symptom to Diagnose PromQL &amp; Remediation</h3>
           <div id="sre-symptom-btns" class="pipeline-steps"></div>
@@ -214,10 +261,22 @@ python src/hardware_interconnect_lab.py --payload-mib 64</pre>
             <thead><tr><th>Modality / Workload</th><th>Bottleneck Signature</th><th>Engineering Acceleration</th></tr></thead>
             <tbody>
               <tr><td><strong>Vision-Language (VLMs)</strong></td><td>1 HD PDF image ≈ 1,500 visual tokens → spikes Prefill &amp; KV HBM</td><td>Cap image tile resolution &amp; enable Prefix Caching for multi-turn document Q&amp;A</td></tr>
-              <tr><td><strong>Real-Time Voice Agents</strong></td><td>End-to-end turn budget <code>&lt;300 ms</code> (VAD + ASR + LLM + TTS)</td><td>Streaming chunked TTS + small fast 1B–8B model + Speculative Decoding</td></tr>
+              <tr><td><strong>Real-Time Voice Agents</strong></td><td>The whole turn (detect speech, transcribe, generate, speak) must fit in a few hundred milliseconds</td><td>Streaming chunked TTS + small fast 1B–8B model + Speculative Decoding</td></tr>
               <tr><td><strong>Diffusion / DiT Video</strong></td><td>Compute-bound across 20–50 denoising steps at 2× CFG batch</td><td>Step distillation (4–8 steps), FP8 Tensor Cores &amp; TeaCache residual reuse</td></tr>
             </tbody>
           </table>
+        </div>
+
+        <div class="admonition tip">
+          <div class="admonition-title">Recap</div>
+          <ul>
+            <li><strong>Kernel fusion</strong> removes memory round trips between small operations.</li>
+            <li>Never accept a speed-up without a <strong>quality check</strong> against the original model.</li>
+            <li><strong>MoE</strong> models are sized by total parameters for memory and by active parameters for compute.</li>
+            <li><strong>TP</strong> splits layers (heavy communication), <strong>PP</strong> splits the layer stack (light communication), <strong>DP</strong> copies the model (none).</li>
+            <li><strong>Cost per token</strong> = GPU cost ÷ (goodput × duty cycle). Throughput and utilization both matter.</li>
+          </ul>
+          <p><strong>Now run</strong> <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/07_kernels_quality_evals_and_moe.ipynb" target="_blank" rel="noopener">Notebook 07</a>, then continue to the <a href="../lab.html">interactive lab and glossary</a>.</p>
         </div>
 
         <div id="mk-pager" class="mk-pager"></div>

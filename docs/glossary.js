@@ -118,7 +118,7 @@ window.INFERENCE_GLOSSARY = [
     term: "Speculative Decoding (Draft, Medusa, EAGLE)",
     category: "execution",
     summary: "Breaks serial decode by proposing γ candidate tokens cheaply and verifying all γ+1 positions in one parallel Target forward pass.",
-    mechanics: "A small draft model (or N-gram prompt lookup, Medusa parallel heads, or EAGLE feature-level head) drafts γ tokens. The target model scores all γ+1 tokens in one Prefill-like pass; rejection sampling guarantees mathematically identical output distribution.",
+    mechanics: "A small draft model (or N-gram prompt lookup, Medusa parallel heads, or EAGLE feature-level head) drafts γ tokens. The target model scores all γ+1 tokens in one Prefill-like pass; with the standard accept/reject rule (draft model, EAGLE) the output distribution is identical to the target model's; Medusa's default typical-acceptance rule is an approximation.",
     bottleneck: "Memory-bandwidth bottleneck of 1-token-per-step decode.",
     numbers: "Achieves 1.8x–3.0x decode speedup on code/structured text when draft acceptance rate α > 0.7."
   },
@@ -318,7 +318,7 @@ window.INFERENCE_GLOSSARY = [
     term: "Cold Start Optimization & Inference Autoscaling",
     category: "cloud",
     summary: "Minimizing pod startup (container + weight streaming + CUDA graph capture) and scaling on KV utilization & queue depth—not CPU%.",
-    mechanics: "Traditional K8s HPA scales on CPU/RAM, which stays flat during GPU inference. Production autoscalers watch vllm:num_requests_waiting and gpu_cache_usage_perc, while using parallel Safetensors streaming (Run:ai Streamer / GCS Fuse) to slash weight download time.",
+    mechanics: "Traditional K8s HPA scales on CPU/RAM, which stays flat during GPU inference. Production autoscalers watch vllm:num_requests_waiting and vllm:kv_cache_usage_perc, while using parallel Safetensors streaming (Run:ai Streamer / GCS Fuse) to slash weight download time.",
     bottleneck: "Traffic spike latency cliffs & scale-from-zero delays.",
     numbers: "Target cold start <15–30s via pre-warmed container images + parallel weight streaming."
   },

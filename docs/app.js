@@ -24,7 +24,7 @@ const PIPELINE_STAGES = [
   {
     title: "1. Tokenization & Chat Template",
     phase: "CPU Preprocessing",
-    desc: "Raw user prompt text is wrapped in the model's chat template (<|im_start|>user...) and split into subword integer IDs using BPE/SentencePiece.",
+    desc: "Raw user prompt text is wrapped in the model's chat template (special markers such as <|im_start|>user that show who is speaking) and split into subword pieces, each mapped to an integer ID.",
     detail: "Input tensor shape: [batch_size, prompt_len] (int64). Variable-length batches require left-padding in naive engines or ragged packing in vLLM.",
   },
   {
@@ -49,7 +49,7 @@ const PIPELINE_STAGES = [
     title: "5. Logits Sampling & Detokenization",
     phase: "Decoding Strategy",
     desc: "Final hidden state projects to vocabulary logits [B, Vocab_Size]. Apply Temperature, Top-K, Top-P (nucleus), sample next token ID, and stream text back until EOS.",
-    detail: "Greedy (temp=0) picks argmax deterministically; Top-P nucleus sampling preserves diversity while cutting tail hallucinations.",
+    detail: "Greedy (temp=0) picks argmax deterministically; Top-P (nucleus) sampling keeps variety while removing very unlikely tokens.",
   },
 ];
 
@@ -577,14 +577,17 @@ function initEngineSimulators() {
     const drawLadder = () => {
       const tc = getThemeColors();
       const ctx = ladderCanvas.getContext("2d");
+      // Peak throughput published by Eason Huang (Qwen3-0.6B BF16, RTX 3060 12 GB); not measured in this repo.
       const stages = [
-        { name: "1. Static Batching", val: 150, color: "#64748b" },
-        { name: "2. +KV Caching", val: 420, color: "#3b82f6" },
-        { name: "3. +Continuous Batching", val: 890, color: "#0ea5e9" },
-        { name: "4. +Chunked Prefill", val: 1120, color: "#06b6d4" },
-        { name: "5. +FlashAttn & Ragged", val: 1480, color: "#14b8a6" },
-        { name: "6. +Paged KV & Prefix Cache", val: 1790, color: "#10b981" },
-        { name: "7. +CUDA Graphs & Compile", val: 2143, color: "#22c55e" },
+        { name: "1. KV Caching", val: 150, color: "#64748b" },
+        { name: "2. +Continuous Batching", val: 224, color: "#3b82f6" },
+        { name: "3. +Chunked Prefill", val: 222, color: "#0ea5e9" },
+        { name: "4. +FlashAttn & Ragged", val: 577, color: "#06b6d4" },
+        { name: "5. +Paged KV Cache", val: 1315, color: "#14b8a6" },
+        { name: "6. +Prefix Caching", val: 1296, color: "#10b981" },
+        { name: "7. +CUDA Graphs", val: 1380, color: "#22c55e" },
+        { name: "8. +Overlap Scheduling", val: 1451, color: "#84cc16" },
+        { name: "9. +torch.compile & Tuning", val: 2143, color: "#eab308" },
       ];
       const W = ladderCanvas.width;
       const H = ladderCanvas.height;
@@ -748,15 +751,15 @@ function initVllmAndCloud() {
       },
       {
         title: "2. GKE Inference Gateway + llm-d (Cache-Aware)",
-        badge: "35%–96% Lower TTFT",
+        badge: "Higher Prefix-Cache Hit Rate",
         flow: "Client ──▶ Endpoint Picker (Prefix Hash + /metrics KV%) ──▶ Warm vLLM Pod",
-        desc: "Google Cloud's GKE Inference Gateway inspects prompt prefixes and scrapes live Prometheus metrics (vllm:gpu_cache_usage_perc, waiting queue) to pin shared-prefix requests onto the exact pod holding warm KV blocks.",
+        desc: "Google Cloud's GKE Inference Gateway inspects prompt prefixes and reads each pod's live metrics (KV-cache usage, waiting queue) to pin shared-prefix requests onto the exact pod holding warm KV blocks.",
       },
       {
         title: "3. Prefill-Decode Disaggregation (llm-d / Dynamo)",
         badge: "Flat P99 TPOT",
         flow: "Prompt ──▶ [Prefill Pool (Compute)] ──(RDMA/NVLink KV)──▶ [Decode Pool (Bandwidth)]",
-        desc: "Splits compute-bound Prefill GPUs from memory-bandwidth-bound Decode GPUs. Prefill workers compute initial KV blocks and transfer them over RDMA/NIXL/NVLink, guaranteeing zero prefill interference on decode ITL.",
+        desc: "Splits compute-bound Prefill GPUs from memory-bandwidth-bound Decode GPUs. Prefill workers compute initial KV blocks and transfer them over RDMA/NIXL/NVLink, so long prompts no longer disturb the inter-token latency of requests that are already streaming. The transfer adds its own cost, so this pays off only at scale.",
       },
     ];
     const renderArch = (i) => {
@@ -791,11 +794,10 @@ function initVllmAndCloud() {
 
 llm = LLM(
     model="Qwen/Qwen2.5-0.5B-Instruct",
-    dtype="half",                  # Required on Colab T4 (FP16)
+    dtype="half",                  # FP16: the right 16-bit format for a T4
     gpu_memory_utilization=0.80,   # Reserves 80% VRAM for weights + Paged KV Pool
-    enable_prefix_caching=True,    # Hash-chained Automatic Prefix Caching
-    enable_chunked_prefill=True,   # Bounds prefill tokens per step
-    enforce_eager=True,
+    enable_prefix_caching=True,    # reuse KV blocks for identical prompt prefixes (default in current vLLM)
+    enforce_eager=True,            # skip CUDA-graph capture: faster start-up for a demo
 )
 
 params = SamplingParams(temperature=0.0, max_tokens=128)
@@ -831,12 +833,14 @@ for chunk in stream:
       {
         label: "4. Prometheus /metrics",
         code: `# Key production gauges & histograms exposed at http://localhost:8000/metrics
-vllm:gpu_cache_usage_perc          # % of physical PagedAttention KV blocks in use
+# (names from current vLLM; older versions used gpu_cache_usage_perc and time_per_output_token_seconds)
+vllm:kv_cache_usage_perc           # share of KV-cache blocks in use (0.0 - 1.0)
 vllm:num_requests_running          # Active requests in continuous batch
 vllm:num_requests_waiting          # Queue depth (autoscaling trigger!)
-vllm:prefix_cache_hits_total       # Tokens served via Automatic Prefix Caching
+vllm:prefix_cache_queries_total    # prompt tokens looked up in the prefix cache
+vllm:prefix_cache_hits_total       # ...of which were found (hits / queries = hit rate)
 vllm:time_to_first_token_seconds   # TTFT latency histogram
-vllm:time_per_output_token_seconds # TPOT / ITL latency histogram`,
+vllm:inter_token_latency_seconds   # gap between output tokens, histogram`,
       },
     ];
     const renderTab = (i) => {

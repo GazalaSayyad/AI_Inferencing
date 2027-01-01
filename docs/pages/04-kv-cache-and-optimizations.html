@@ -33,9 +33,40 @@
         </div>
         <h1>04. KV Cache, FlashAttention &amp; Speculative Decoding</h1>
         <p>
-          Test these concepts in
+          This chapter covers the four optimizations inside almost every LLM runtime. All of them attack the same thing: the work and the memory
+          traffic of <strong>attention</strong>, the operation that lets each token look at the tokens before it. Measure each one in
           <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/04_kv_cache_and_optimizations.ipynb" target="_blank" rel="noopener">04_kv_cache_and_optimizations.ipynb</a>.
         </p>
+
+        <div class="admonition tip">
+          <div class="admonition-title">What you will learn</div>
+          <ol>
+            <li>What Queries, Keys and Values are, and why caching Keys and Values removes repeated work.</li>
+            <li>How to calculate KV-cache memory, and how GQA, MQA and MLA shrink it.</li>
+            <li>What FlashAttention changes, and in which phase it matters.</li>
+            <li>How to compress or trim the KV cache for long contexts.</li>
+            <li>How speculative decoding produces more than one token per pass of the large model.</li>
+          </ol>
+        </div>
+
+        <h2>Key terms used in this chapter</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Term</th><th>Plain-language meaning</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Attention</strong></td><td>For each token, a weighted mix of information from earlier tokens. The weights say how relevant each earlier token is.</td></tr>
+              <tr><td><strong>Query (Q)</strong></td><td>A vector a token uses to ask &ldquo;what am I looking for?&rdquo;</td></tr>
+              <tr><td><strong>Key (K)</strong></td><td>A vector each token offers to say &ldquo;this is what I contain&rdquo;. A Query is compared with every Key.</td></tr>
+              <tr><td><strong>Value (V)</strong></td><td>The information a token passes on when its Key matches.</td></tr>
+              <tr><td><strong>Causal attention</strong></td><td>A token may only look at tokens before it, never after. This is what makes caching possible.</td></tr>
+              <tr><td><strong>Head</strong></td><td>Attention runs several times in parallel with different weights; each copy is a head.</td></tr>
+              <tr><td><strong>KV cache</strong></td><td>The stored Keys and Values of all processed tokens, for every layer.</td></tr>
+              <tr><td><strong>O(N), O(N²)</strong></td><td>How cost grows with sequence length N. O(N) doubles when N doubles; O(N²) quadruples.</td></tr>
+              <tr><td><strong>Draft model</strong></td><td>A small, fast model (or simple rule) that guesses upcoming tokens for speculative decoding.</td></tr>
+              <tr><td><strong>Target model</strong></td><td>The large model whose output you actually want.</td></tr>
+            </tbody>
+          </table>
+        </div>
 
         <aside class="formula-box">
           <h2>Start from zero: why keep a KV cache?</h2>
@@ -48,19 +79,27 @@
           <p>Grouped-Query Attention reduces the number of KV heads; quantized KV reduces bytes per cached number. FlashAttention computes attention in tiles to reduce intermediate HBM traffic, while speculative decoding tries draft tokens and verifies them with the target model. Measure each change: less memory or fewer decode rounds does not guarantee a faster end-to-end response.</p>
         </aside>
 
-        <h2>1. KV Caching: Eliminating <code>O(N²)</code> Recomputation</h2>
-        <p>In causal self-attention, generating token <code>t</code> only needs Query vector <code>q_t</code> dotted against past Keys <code>K_1..t</code> and Values <code>V_1..t</code>. Without caching, generating <code>N</code> tokens recomputes K and V for every prior prefix token at every step (<code>1 + 2 + ... + N = O(N²)</code> work). Caching K/V reduces each step to <code>O(1)</code> new K/V projections:</p>
+        <h2>1. KV Caching: Do Not Recompute the Past</h2>
+        <p>Because attention is causal, an earlier token's Key and Value never change when later tokens are added. So there is no reason to compute them twice.</p>
+        <ul>
+          <li><strong>Without a cache</strong>, generating token number <code>t</code> means running all <code>t</code> tokens through the whole model again. Over <code>N</code> tokens that is <code>1 + 2 + … + N</code> token-passes: <code>O(N²)</code> work.</li>
+          <li><strong>With a cache</strong>, each step runs only the <strong>one new token</strong> through the model. Its Query is compared with the stored Keys, and its own Key and Value are appended. Over <code>N</code> tokens that is <code>N</code> token-passes: <code>O(N)</code>.</li>
+        </ul>
+        <p>The price is memory. The cache holds one Key and one Value vector per token, per KV head, per layer, for every request in the batch:</p>
         <div class="formula-box">
           KV Cache VRAM (Bytes) = 2 × L × n_kv_heads × d_head × S × B × bytes_per_element<br/>
-          Example (Llama-3-8B: L=32, GQA=8 KV heads, d=128, S=4096, B=16, FP16=2B) = 8.59 GB
+          Example (Llama-3-8B: L=32 layers, 8 KV heads, d_head=128, S=4096 tokens, B=16 requests, FP16=2 bytes) = 8.59 GB
         </div>
+        <p>Read the formula left to right: <code>2</code> because both Keys and Values are stored; <code>L</code> layers; <code>n_kv_heads × d_head</code> numbers per token per layer; <code>S</code> tokens of context; <code>B</code> requests; bytes per number.
+        In that example the KV cache (8.6 GB) is more than half the size of the model's own FP16 weights (about 16 GB). At long contexts and large batches the cache, not the weights, fills the GPU.</p>
 
-        <h2>2. Attention Variants &amp; Interactive KV Cache Calculator</h2>
+        <h2>2. Shrinking the Cache by Design: MHA, GQA, MQA, MLA</h2>
+        <p>The formula shows the levers. The first is the number of KV heads, which is fixed when the model is designed:</p>
         <ul>
-          <li><strong>MHA (Multi-Head Attention):</strong> <code>n_kv_heads == n_q_heads</code> (1:1). Highest KV memory footprint.</li>
-          <li><strong>MQA (Multi-Query Attention):</strong> <code>n_kv_heads == 1</code>. Tiny KV cache (32× smaller), slight quality drop.</li>
-          <li><strong>GQA (Grouped-Query Attention):</strong> Groups 4–7 Q heads per KV head (Llama-3, Qwen2.5). Best quality/VRAM balance.</li>
-          <li><strong>MLA (Multi-Head Latent Attention — DeepSeek):</strong> Compresses K and V into a shared low-rank latent vector cached in HBM, absorbing up-projection matrices into Q/O weights via matrix associativity.</li>
+          <li><strong>MHA (Multi-Head Attention):</strong> every query head has its own Key/Value head. Largest cache. This is the original Transformer design.</li>
+          <li><strong>MQA (Multi-Query Attention):</strong> all query heads share one Key/Value head. Smallest cache (32× smaller for a 32-head model), with some loss of quality.</li>
+          <li><strong>GQA (Grouped-Query Attention):</strong> the middle ground. Groups of query heads share a Key/Value head: 4 per group in Llama-3-8B, 7 per group in Qwen2.5-0.5B. Most current open models use it.</li>
+          <li><strong>MLA (Multi-Head Latent Attention, used by DeepSeek):</strong> instead of caching full Keys and Values, it caches one much smaller compressed vector per token and expands it when needed.</li>
         </ul>
 
         <div id="interactive-kv" class="card" style="margin:1rem 0;">
@@ -99,11 +138,13 @@
           <div class="chart-wrap"><canvas id="kv-canvas" width="560" height="215"></canvas></div>
         </div>
 
-        <h2>3. FlashAttention: IO-Aware SRAM Tiling</h2>
-        <p>Standard attention materializes <code>S = QKᵀ</code> of shape <code>[B, H, N, N]</code> in slow HBM, reads it back for softmax, writes <code>P</code> to HBM, and reads it back to multiply by <code>V</code>. <strong>FlashAttention</strong> tiles small blocks of <code>Q, K, V</code> into fast on-chip SRAM and maintains running <strong>online softmax</strong> statistics <code>(m(x), l(x))</code>, cutting HBM attention traffic from <code>O(N²)</code> to <code>O(N)</code>.</p>
+        <h2>3. FlashAttention: Never Write the Big Matrix to Memory</h2>
+        <p>When <code>N</code> tokens attend to <code>N</code> tokens (which happens in <strong>prefill</strong>), standard attention builds an <code>N × N</code> table of scores. The straightforward code writes that table to GPU memory, reads it back to apply softmax, writes the result, and reads it again to multiply by the Values. For 4,096 tokens the table has 16.8 million entries <em>per head</em>, and moving it in and out of memory costs more than the arithmetic.</p>
+        <p><strong>FlashAttention</strong> gets exactly the same answer without ever storing the table. It processes Q, K and V in small tiles that fit in the chip's fast on-chip memory (SRAM), and keeps a running total for the softmax as it goes (an <em>online softmax</em>). Memory traffic for attention drops from <code>O(N²)</code> to <code>O(N)</code>. In PyTorch you get it by calling <code>F.scaled_dot_product_attention</code>.</p>
+        <p><strong>Where it matters:</strong> prefill and training. In a decode step there is only one new Query, so the score table is <code>1 × N</code> and there is little to save.</p>
 
         <div class="card" style="margin:1rem 0;">
-          <h3>FlashAttention HBM Traffic Comparison (32 Heads, FP16, 1 Layer)</h3>
+          <h3>Attention Memory Traffic: Naive vs. FlashAttention (32 heads, FP16, 1 layer, illustrative)</h3>
           <div class="controls-bar">
             <div class="control-group">
               <label for="fa-seq">Sequence Length N <strong id="fa-seq-val">4096 tok</strong></label>
@@ -117,11 +158,28 @@
           </div>
         </div>
 
-        <h2>4. KV Cache Compression (INT8/FP8 &amp; Eviction)</h2>
-        <p>Symmetric per-token INT8 quantization (<code>scale = max(|x|) / 127</code>) immediately halves KV VRAM with <code>&lt;2%</code> mean relative error (verified in Notebook 04—supporting <code>transformers 5.x</code> <code>Cache.layers[0].keys</code> as well as <code>4.x</code>—and <code>tests/test_e2e_local.py</code>). At extreme context lengths, eviction policies like <strong>StreamingLLM</strong> preserve initial "attention sink" tokens plus a sliding window, while <strong>H2O</strong> retains Heavy-Hitter tokens.</p>
+        <h2>4. Shrinking the Cache at Run Time: Quantize or Evict</h2>
+        <p>The last lever in the formula is bytes per number. Two run-time options:</p>
+        <ul>
+          <li><strong>Quantize the cache.</strong> Storing Keys and Values as 8-bit numbers (INT8 or FP8) instead of FP16 halves KV memory, using the same <code>scale = max(|x|) / 127</code> idea as Chapter 03. Notebook 04 applies it to a real Key tensor and measures the reconstruction error, which is small. vLLM offers this as <code>--kv-cache-dtype fp8</code>.</li>
+          <li><strong>Evict tokens.</strong> For extremely long contexts, some methods drop cache entries. <strong>StreamingLLM</strong> keeps the first few tokens (which attention relies on heavily, the "attention sinks") plus a sliding window of recent ones. <strong>H2O</strong> keeps the tokens that have received the most attention. Unlike quantization, eviction changes what the model can see, so it can change answers.</li>
+        </ul>
 
-        <h2>5. Speculative Decoding (Exact Lossless Acceleration)</h2>
-        <p>Because Decode is memory-bandwidth-bound, verifying <code>γ + 1</code> candidate tokens in one parallel forward pass costs roughly the <em>same wall time</em> as generating 1 token! Notebook 04 implements <strong>Prompt-Lookup (N-gram) Speculative Decoding</strong> from scratch (matching vLLM's zero-VRAM drafter), while rejection sampling preserves the exact target probability distribution across <strong>Draft-Target</strong>, <strong>Medusa</strong>, and <strong>EAGLE</strong>.</p>
+        <h2>5. Speculative Decoding: Several Tokens per Large-Model Pass</h2>
+        <p>Decode is slow because each pass of the large model yields one token. But Chapter 01 showed that a decode pass is limited by reading the weights, not by arithmetic. Checking 5 tokens in one pass therefore costs about the same time as producing 1. Speculative decoding uses that spare capacity:</p>
+        <ol>
+          <li><strong>Draft.</strong> Something cheap guesses the next <code>γ</code> (gamma) tokens.</li>
+          <li><strong>Verify.</strong> The large <em>target</em> model processes all the guesses in <strong>one</strong> forward pass, which tells it what it would have produced at each position.</li>
+          <li><strong>Accept.</strong> Guesses are kept up to the first one the target disagrees with. That one is replaced with the target's own token, so every round yields at least one correct token.</li>
+        </ol>
+        <p>Where the guesses come from:</p>
+        <ul>
+          <li><strong>Prompt lookup (n-gram):</strong> copy text that already appears in the prompt. No extra model or memory. Very effective when the answer repeats the input, as in code editing or summarizing. Notebook 04 builds this one.</li>
+          <li><strong>Draft model:</strong> a much smaller model proposes tokens. With the standard accept/reject sampling rule the output has <em>exactly</em> the same distribution as the target model alone.</li>
+          <li><strong>EAGLE:</strong> a small extra head attached to the target model drafts from its internal features. Also distribution-preserving.</li>
+          <li><strong>Medusa:</strong> extra heads predict several future tokens at once. Its default "typical acceptance" rule is an approximation: fast, but it does not exactly preserve the target model's distribution.</li>
+        </ul>
+        <p>The speed-up depends on the <strong>acceptance rate</strong> α (how often a guess is right) and the cost of drafting. With poor guesses it can be slower than normal decoding:</p>
 
         <div class="card" style="margin:1rem 0;">
           <h3>Interactive Speculative Decoding Speedup Calculator</h3>
@@ -144,6 +202,17 @@
             <div class="kpi"><div class="label">Net Decode Speedup</div><div id="sd-speedup" class="val good">--</div></div>
           </div>
           <div class="formula-box" style="margin:0;">τ = (1 − α^(γ + 1)) / (1 − α)   |   Speedup = τ / (1 + γ × draft_cost_ratio)</div>
+        </div>
+
+        <div class="admonition tip">
+          <div class="admonition-title">Recap</div>
+          <ul>
+            <li>The <strong>KV cache</strong> trades memory for speed: each decode step processes one token instead of the whole sequence.</li>
+            <li>KV memory = <code>2 × layers × KV heads × head size × tokens × batch × bytes</code>. <strong>GQA</strong> cuts the KV-heads term; <strong>quantization</strong> cuts the bytes term.</li>
+            <li><strong>FlashAttention</strong> gives the same result with far less memory traffic, mainly in prefill.</li>
+            <li><strong>Speculative decoding</strong> uses the idle compute in a decode pass to verify several guessed tokens at once. Its benefit depends on the acceptance rate.</li>
+          </ul>
+          <p><strong>Now run</strong> <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/04_kv_cache_and_optimizations.ipynb" target="_blank" rel="noopener">Notebook 04</a>, then continue to Chapter 05.</p>
         </div>
 
         <div id="mk-pager" class="mk-pager"></div>

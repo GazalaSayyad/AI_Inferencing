@@ -201,7 +201,7 @@
           </div>
         </div>
         <div class="chart-wrap" style="margin-bottom:1.25rem;">
-          <canvas id="ladder-canvas" width="900" height="250"></canvas>
+          <canvas id="ladder-canvas" width="900" height="300"></canvas>
         </div>
 
         <h2>5. vLLM Code, Google Cloud llm-d, Parallelism, MoE &amp; Economics</h2>
@@ -255,7 +255,7 @@
           <div class="card">
             <h3>MoE Calculator &amp; SSE Lifecycle</h3>
             <div class="controls-bar">
-              <div class="control-group"><label for="moe-model">MoE Model</label><select id="moe-model"><option value="46.7|12.9|8|2">Mixtral-8x7B</option><option value="57.4|14.3|64|8">Qwen2.5-MoE-57B</option><option value="671|37|256|8" selected>DeepSeek-V3</option></select></div>
+              <div class="control-group"><label for="moe-model">MoE Model</label><select id="moe-model"><option value="46.7|12.9|8|2">Mixtral-8x7B</option><option value="57.4|14.3|64|8">Qwen2-57B-A14B</option><option value="671|37|256|8" selected>DeepSeek-V3</option></select></div>
               <div class="control-group"><label for="moe-prec">Precision</label><select id="moe-prec"><option value="2">BF16 (2 B)</option><option value="1" selected>FP8 (1 B)</option><option value="0.55">4-bit (~0.55 B)</option></select></div>
               <div class="control-group"><label for="moe-gpus">EP×TP <strong id="moe-gpus-val">8 GPUs</strong></label><input id="moe-gpus" type="range" min="1" max="32" step="1" value="8" /></div>
             </div>

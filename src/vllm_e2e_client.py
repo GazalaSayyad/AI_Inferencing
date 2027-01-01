@@ -125,7 +125,8 @@ def run_concurrency_sweep(
 def fetch_vllm_prometheus_metrics(metrics_url: str = "http://localhost:8000/metrics") -> Dict[str, float]:
     """Parse key vLLM Prometheus gauges/counters from /metrics."""
     interesting = (
-        "vllm:gpu_cache_usage_perc",
+        "vllm:kv_cache_usage_perc",   # current vLLM name
+        "vllm:gpu_cache_usage_perc",  # name used by older vLLM releases
         "vllm:num_requests_running",
         "vllm:num_requests_waiting",
         "vllm:prefix_cache_hits",

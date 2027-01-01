@@ -30,12 +30,48 @@
         <div class="badge-row">
           <span class="pill">Step 01</span>
           <span class="pill green">Beginner Foundations • T4 GPU</span>
+          <span class="pill amber">Read first</span>
         </div>
         <h1>01. Foundations of AI &amp; LLM Inference Physics</h1>
         <p>
-          Build the mental model first, then implement the mechanics hands-on in
+          <strong>Inference</strong> means using a trained model to produce an answer. This chapter explains what the computer actually does
+          between receiving your prompt and printing the reply, and why that work is limited by the GPU's memory speed more than by its raw compute.
+          Read the chapter, then run the same steps yourself in
           <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/01_foundations_of_inference.ipynb" target="_blank" rel="noopener">01_foundations_of_inference.ipynb</a>.
         </p>
+
+        <div class="admonition tip">
+          <div class="admonition-title">What you will learn</div>
+          <ol>
+            <li>The five steps that turn a prompt into generated text.</li>
+            <li>How inference differs from training, and what sits in GPU memory in each case.</li>
+            <li>The parts of the small model used in every notebook (<code>Qwen2.5-0.5B-Instruct</code>).</li>
+            <li>The two phases of generation, <strong>prefill</strong> and <strong>decode</strong>, and why they stress the GPU differently.</li>
+            <li>How to use the <strong>roofline model</strong> to tell whether a workload is limited by compute or by memory bandwidth.</li>
+          </ol>
+        </div>
+
+        <h2>Key terms used in this chapter</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Term</th><th>Plain-language meaning</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Weights (parameters)</strong></td><td>The learned numbers stored in the model file. They do not change during inference.</td></tr>
+              <tr><td><strong>Token</strong></td><td>A piece of text (a word, part of a word, punctuation) with an integer ID. Models read and write tokens.</td></tr>
+              <tr><td><strong>Forward pass</strong></td><td>One run of the input through all layers of the model to produce an output.</td></tr>
+              <tr><td><strong>Logits</strong></td><td>The model's raw output: one score per vocabulary token. A higher score means "more likely next".</td></tr>
+              <tr><td><strong>Autoregressive</strong></td><td>Generating one token, adding it to the input, and repeating. Each token depends on all earlier ones.</td></tr>
+              <tr><td><strong>KV cache</strong></td><td>Saved attention data (Keys and Values) for tokens already processed, so they are not recomputed. Chapter 04 covers it in depth.</td></tr>
+              <tr><td><strong>FLOP / TFLOPS</strong></td><td>One floating-point operation (an add or a multiply). TFLOPS = trillions of them per second, the unit of GPU compute speed.</td></tr>
+              <tr><td><strong>VRAM</strong></td><td>The memory on the GPU card. Weights and the KV cache live here.</td></tr>
+              <tr><td><strong>HBM</strong></td><td>High-Bandwidth Memory: the kind of VRAM on data-center GPUs such as the A100 and H100. The T4 uses GDDR6 VRAM instead. The physics is the same, so this course uses "HBM" as shorthand for "GPU memory".</td></tr>
+              <tr><td><strong>Memory bandwidth</strong></td><td>How many bytes per second can move from VRAM to the compute cores (GB/s).</td></tr>
+              <tr><td><strong>SRAM / registers</strong></td><td>Tiny, very fast memory inside the GPU chip where numbers sit while they are being multiplied.</td></tr>
+              <tr><td><strong>Tensor Cores</strong></td><td>The units in an NVIDIA GPU that do matrix multiplication quickly.</td></tr>
+              <tr><td><strong>FP16 / BF16 / FP32</strong></td><td>Number formats using 16 or 32 bits. FP16 uses 2 bytes per weight; FP32 uses 4.</td></tr>
+            </tbody>
+          </table>
+        </div>
 
         <section class="card">
           <h2>Start from zero: how one prompt becomes generated text</h2>
@@ -53,23 +89,26 @@
 
         <h2>1. Training vs. Inference: Why Everything Changes</h2>
         <p>
-          Training optimizes aggregate sample throughput across large, fixed-length mini-batches with backward passes.
-          Production inference disables autograd (<code>torch.inference_mode()</code>) and serves unpredictable,
-          variable-length user prompts where <strong>interactive tail latency</strong> and <strong>cost per million tokens</strong> govern architecture.
+          <strong>Training</strong> changes the weights. It runs a forward pass, measures the error, runs a <em>backward pass</em> to compute gradients,
+          and updates every weight, over and over on large fixed-size batches.
+          <strong>Inference</strong> only runs the forward pass. It turns off gradient tracking (<code>torch.inference_mode()</code>) and serves
+          prompts of unpredictable length from many users at once, so what matters is how long each user waits
+          (<strong>latency</strong>) and what each answer costs (<strong>cost per million tokens</strong>).
         </p>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Dimension</th><th>Training</th><th>Inference</th></tr></thead>
             <tbody>
-              <tr><td><strong>VRAM State</strong></td><td>Weights + Gradients + AdamW states (~16 B/param) + Activations</td><td>Weights + dynamic KV Cache (0 gradients, 0 optimizer states)</td></tr>
+              <tr><td><strong>What is in GPU memory</strong></td><td>Weights + gradients + optimizer state (AdamW keeps 2 extra values per weight) + activations for the backward pass</td><td>Weights + KV cache. No gradients and no optimizer state</td></tr>
               <tr><td><strong>Execution</strong></td><td>Forward + Backward pass across full sequence</td><td>Forward pass only: parallel <strong>Prefill</strong> + sequential <strong>Decode</strong></td></tr>
-              <tr><td><strong>Hardware Bottleneck</strong></td><td>Compute-Bound (Tensor Core TFLOPS)</td><td>Prefill = Compute-Bound; Decode = <strong>Memory-Bandwidth-Bound</strong></td></tr>
-              <tr><td><strong>Efficiency Metric</strong></td><td>MFU (Model FLOPs Utilization)</td><td>Prefill = <strong>MFU</strong>; Decode = <strong>MBU</strong> (Model Bandwidth Utilization)</td></tr>
+              <tr><td><strong>Hardware Bottleneck</strong></td><td>Compute-bound (limited by Tensor Core TFLOPS)</td><td>Prefill is compute-bound; decode is <strong>memory-bandwidth-bound</strong> (explained in section 5)</td></tr>
+              <tr><td><strong>Efficiency Metric</strong></td><td>MFU (Model FLOPs Utilization): the share of peak compute actually used</td><td>Prefill: <strong>MFU</strong>. Decode: <strong>MBU</strong> (Model Bandwidth Utilization): the share of peak memory bandwidth actually used</td></tr>
             </tbody>
           </table>
         </div>
 
-        <h3>Where alignment fits in the model lifecycle</h3>
+        <details class="deep-dive">
+          <summary>Optional: where RLHF, DPO and other alignment methods fit (they are training, not inference)</summary>
         <p>Inference uses a model; training and weight-based fine-tuning can change its weights. A useful lifecycle is <strong>pretraining → instruction tuning or alignment → evaluation → deployment → inference</strong>.</p>
         <div class="table-wrap">
           <table>
@@ -83,21 +122,24 @@
           </table>
         </div>
         <p><strong>Check your understanding:</strong> If a deployed endpoint answers a request, is it doing RLHF? No. Inference runs a forward pass with the current weights; it does not update them.</p>
+        </details>
 
         <h2>2. Anatomy of Our Open-Source Model (<code>Qwen/Qwen2.5-0.5B-Instruct</code>)</h2>
         <p>
-          To keep every notebook runnable on Google Colab's free T4 (15 GB HBM) with zero gated Hugging Face tokens,
-          our curriculum standardizes on <code>Qwen/Qwen2.5-0.5B-Instruct</code> (~494M parameters, ~942 MB in FP16, 24 layers, hidden size 896, vocab 151,936):
+          Every notebook uses <code>Qwen/Qwen2.5-0.5B-Instruct</code>. It is small enough for a free Colab T4 (16 GB of GDDR6 VRAM, about 15 GB usable)
+          and can be downloaded without a Hugging Face access token. It has about 494 million parameters (about 988 MB in FP16),
+          24 layers, a hidden size of 896 (each token is represented by 896 numbers) and a vocabulary of 151,936 tokens.
+          It uses the same four building blocks as much larger modern models:
         </p>
         <ul>
-          <li><strong>RMSNorm:</strong> Normalizes activations via root-mean-square <code>x / sqrt(mean(x²) + ε) · γ</code> without subtracting the mean—cutting reduction passes and HBM traffic.</li>
-          <li><strong>RoPE (Rotary Position Embeddings):</strong> Encodes relative token distance directly by rotating Query and Key vectors in 2D complex planes—zero learned positional lookup table overhead.</li>
-          <li><strong>SwiGLU MLP:</strong> Uses 3 projections <code>down_proj(silu(gate_proj(x)) * up_proj(x))</code> (intermediate size 4,864) for higher expressivity per FLOP than standard 2-layer GeLU MLPs.</li>
-          <li><strong>GQA (Grouped-Query Attention):</strong> 14 Query heads share <strong>2 Key/Value heads</strong> (7:1 ratio, <code>head_dim=64</code>)—shrinking KV cache VRAM by <strong>7×</strong> compared to standard MHA.</li>
+          <li><strong>RMSNorm</strong> keeps the numbers flowing through the network at a stable size. It divides each vector by its root-mean-square: <code>x / sqrt(mean(x²) + ε) · γ</code>. It is cheaper than the older LayerNorm because it does not subtract the mean.</li>
+          <li><strong>RoPE (Rotary Position Embeddings)</strong> tells the model where each token sits in the sequence. It rotates the Query and Key vectors by an angle that depends on position, so attention can see how far apart two tokens are. There is no learned position table.</li>
+          <li><strong>SwiGLU MLP</strong> is the feed-forward part of each layer, where most of the weights are. It uses three weight matrices: <code>down_proj(silu(gate_proj(x)) * up_proj(x))</code>, widening each vector from 896 to 4,864 numbers and back.</li>
+          <li><strong>GQA (Grouped-Query Attention)</strong> is the attention design. Attention runs in 14 parallel "heads", but they share only <strong>2 Key/Value heads</strong> (a 7:1 ratio, 64 numbers per head). Because the KV cache stores Keys and Values, it is <strong>7× smaller</strong> than it would be if every head kept its own.</li>
         </ul>
 
         <h2>3. Interactive 5-Stage Inference Pipeline (Built Without <code>.generate()</code>)</h2>
-        <p>In Notebook 01, we intentionally bypass Hugging Face's high-level <code>model.generate()</code> wrapper to expose every tensor shape in the autoregressive decode loop. Click any stage below to inspect its tensor contract:</p>
+        <p>Most code calls <code>model.generate()</code>, which hides the loop. Notebook 01 writes the loop by hand so you can see every step and the shape of the data at each one. Click a stage to see what goes in and what comes out:</p>
 
         <div class="card" style="margin-bottom:1rem;">
           <div id="pipeline-buttons" class="pipeline-steps"></div>
@@ -129,39 +171,54 @@
         past_key_values = outputs.past_key_values
         next_id = sample_next_token(outputs.logits[:, -1, :].squeeze(0), temperature=0.7, top_k=50, top_p=0.9)</pre>
 
+        <p>The code has two parts. The first call passes the whole prompt (<strong>prefill</strong>) and keeps the returned <code>past_key_values</code>, which is the KV cache. Every later call passes only the one newest token plus that cache (<strong>decode</strong>).</p>
+
         <h2>4. GPU and systems foundations for inference</h2>
-        <p>An AI infrastructure engineer must be able to trace work across the whole machine: host CPU, PCIe/NVLink interconnect, GPU VRAM, SM Tensor Cores, and the network. The CPU usually handles tokenization, request parsing, scheduling, and orchestration. The GPU executes large matrix operations and attention kernels.</p>
+        <p>A request touches several parts of the machine. The CPU tokenizes text, parses requests and decides what to run next. The GPU does the large matrix multiplications. Data has to travel between them and, inside the GPU, from memory to the compute cores. When something is slow, the first job is to find which part is the limit.</p>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Layer</th><th>What it stores or does</th><th>Common failure</th></tr></thead>
             <tbody>
-              <tr><td><strong>HBM</strong></td><td>Model weights, activations, and KV cache</td><td>Out-of-memory or low achieved bandwidth</td></tr>
+              <tr><td><strong>GPU memory (VRAM / HBM)</strong></td><td>Holds model weights, activations, and the KV cache</td><td>Out-of-memory, or data cannot be read fast enough</td></tr>
               <tr><td><strong>SRAM/registers</strong></td><td>Data actively used by a kernel</td><td>Kernel spills or repeated HBM round trips</td></tr>
-              <tr><td><strong>SM/Tensor Cores</strong></td><td>Execute matrix and tensor operations</td><td>Low utilization because inputs arrive too slowly</td></tr>
-              <tr><td><strong>Interconnect</strong></td><td>Moves activations, cache, weights, and collectives</td><td>PCIe/NVLink/RDMA bottleneck or imbalance</td></tr>
+              <tr><td><strong>Tensor Cores</strong></td><td>Execute matrix and tensor operations</td><td>Low utilization because inputs arrive too slowly</td></tr>
+              <tr><td><strong>Interconnect</strong> (PCIe, NVLink, network)</td><td>Moves data between CPU and GPU, and between GPUs</td><td>The link is slower than the GPUs it connects</td></tr>
               <tr><td><strong>Host/network</strong></td><td>Scheduling, HTTP, streaming, and storage</td><td>Queue growth, socket limits, or slow model loading</td></tr>
             </tbody>
           </table>
         </div>
-        <p><strong>First diagnostic rule:</strong> classify a slow system as compute-bound, memory-bandwidth-bound, communication-bound, queue-bound, or dispatch-bound before changing the model or kernel.</p>
+        <p><strong>First diagnostic rule:</strong> before changing anything, decide which kind of limit you have:</p>
+        <ul>
+          <li><strong>Compute-bound:</strong> the Tensor Cores are busy all the time.</li>
+          <li><strong>Memory-bandwidth-bound:</strong> the cores are waiting for weights to arrive from GPU memory.</li>
+          <li><strong>Communication-bound:</strong> GPUs are waiting for each other over a link.</li>
+          <li><strong>Queue-bound:</strong> requests are waiting for a free slot.</li>
+          <li><strong>Dispatch-bound:</strong> the CPU cannot launch small GPU operations fast enough.</li>
+        </ul>
 
         <h2>5. Prefill vs. Decode &amp; The Interactive Roofline Simulator</h2>
-        <p>Every GPU sits at the intersection of two physical hardware ceilings: <strong>Peak Tensor Core Compute</strong> ($C_{\text{peak}}$ in TFLOPS) and <strong>HBM Memory Bandwidth</strong> ($B_{\text{HBM}}$ in TB/s). Their ratio defines the <strong>Ridge Point</strong>:</p>
+        <p>A GPU has two speed limits: how fast it can <strong>compute</strong> (peak TFLOPS) and how fast it can <strong>feed data to the compute cores</strong> (memory bandwidth in GB/s). Whichever limit a workload hits first decides its speed. The <strong>roofline model</strong> is a simple chart of these two limits.</p>
+        <p>To place a workload on the chart you need one number, its <strong>arithmetic intensity</strong>: how many FLOPs it performs for each byte it reads from memory. A workload that does a lot of math per byte is compute-bound. A workload that does little math per byte is memory-bandwidth-bound, because the cores finish and then wait for more data. The boundary between the two is the GPU's <strong>ridge point</strong>:</p>
         <div class="formula-box">
-          Ridge Point (FLOPs/Byte) = Peak Compute (FLOP/s) ÷ HBM Memory Bandwidth (Bytes/s)<br/>
+          Ridge Point (FLOPs/Byte) = Peak Compute (FLOP/s) ÷ Memory Bandwidth (Bytes/s)<br/>
           • NVIDIA T4 (FP16): 65 TFLOPS ÷ 320 GB/s = 203 FLOPs / Byte<br/>
           • NVIDIA H100 SXM (FP16): 989 TFLOPS ÷ 3.35 TB/s = 295 FLOPs / Byte<br/>
-          • Decode Arithmetic Intensity (Batch B, Weight Bytes w) ≈ (2 × B) ÷ w FLOPs / Byte
+          • Decode Arithmetic Intensity (batch size B, bytes per weight w) ≈ (2 × B) ÷ w FLOPs / Byte
         </div>
+        <ul>
+          <li><strong>Prefill</strong> processes hundreds of prompt tokens against the weights in one pass, so each byte of weights is used for a lot of math. It sits to the right of the ridge point: <strong>compute-bound</strong>.</li>
+          <li><strong>Decode</strong> processes one token per request. With one request (B = 1) in FP16, that is about 1 FLOP per byte, roughly 200 times below the T4's ridge point: <strong>memory-bandwidth-bound</strong>.</li>
+          <li>Two things move decode to the right: a larger <strong>batch</strong> (more tokens share each read of the weights) and <strong>fewer bytes per weight</strong> (quantization, Chapter 03).</li>
+        </ul>
 
         <details class="deep-dive">
-          <summary>First-Principles Derivation: Why Batch=1 Decode Leaves Tensor Cores 99% Idle</summary>
-          <p>Consider one linear projection <code>Y = X · W</code> where <code>W</code> has shape <code>[D, K]</code> (say 4096 × 4096 in FP16 = 33.5 MB). To generate <code>1</code> token at <code>Batch = 1</code>, <code>X</code> has shape <code>[1, D]</code>:</p>
+          <summary>Worked example: why decode with one request leaves the Tensor Cores about 99% idle</summary>
+          <p>Take one weight matrix <code>W</code> of shape <code>[D, K]</code> = 4096 × 4096 in FP16 (16.8 million weights, 33.5 MB). To generate one token for one request, the input <code>X</code> is a single row of shape <code>[1, D]</code> and the layer computes <code>Y = X · W</code>:</p>
           <ul>
-            <li><strong>FLOPs executed:</strong> <code>2 × 1 × D × K = 33.5M FLOPs</code> (multiply-accumulate).</li>
-            <li><strong>HBM Bytes moved:</strong> Must stream all <code>2 × D × K = 67.1M Bytes</code> of <code>W</code> from off-chip HBM into SRAM registers.</li>
-            <li><strong>Arithmetic Intensity:</strong> <code>(2 × D × K) / (2 × D × K) = 1.0 FLOP/Byte</code>!</li>
-            <li>On an NVIDIA T4 (Ridge = <code>203 FLOP/B</code>), <code>1 / 203 ≈ 0.49%</code> of Tensor Core compute is used—<strong>99.5% of the step time is spent waiting on HBM memory reads</strong>. Only increasing batch size <code>B</code> (continuous batching) or shrinking <code>w</code> (INT4/FP8 quantization) shifts Decode rightward up the Roofline ramp!</li>
+            <li><strong>FLOPs executed:</strong> one multiply and one add per weight = <code>2 × D × K = 33.5M FLOPs</code>.</li>
+            <li><strong>Bytes moved:</strong> all of <code>W</code> must be read from GPU memory: <code>D × K</code> weights × 2 bytes each = <code>33.5M bytes</code>.</li>
+            <li><strong>Arithmetic intensity:</strong> <code>33.5M FLOPs ÷ 33.5M bytes = 1.0 FLOP/Byte</code>.</li>
+            <li>On an NVIDIA T4 (Ridge = <code>203 FLOP/B</code>), the cores can use at most <code>1 / 203 ≈ 0.5%</code> of their peak compute. The rest of the time they wait for weights to arrive. A larger batch <code>B</code> or fewer bytes per weight <code>w</code> is what raises this number.</li>
           </ul>
         </details>
 
@@ -202,13 +259,23 @@
         </div>
 
         <div class="quiz-box" data-quiz data-answer="1" data-explain="At Batch=1 in FP16, Decode performs ~1 FLOP per Byte of weights streamed from HBM—over 200x below the T4 Ridge Point (203 FLOP/B).">
-          <strong>Quick Engineering Check:</strong> Why does increasing HBM memory bandwidth (e.g., T4 320 GB/s → H100 3,350 GB/s) speed up Batch=1 LLM decode far more than adding extra Tensor Core TFLOPS?
+          <strong>Check your understanding:</strong> Why does more memory bandwidth (for example T4 320 GB/s → H100 3,350 GB/s) speed up decode for a single request far more than extra Tensor Core TFLOPS?
           <div class="quiz-options">
             <button class="quiz-opt" type="button">A. Decode runs exclusively on CPU cores until batch size &gt; 32.</button>
             <button class="quiz-opt" type="button">B. Batch=1 Decode has Arithmetic Intensity ~1 FLOP/Byte, well below the GPU Ridge Point (Memory-Bandwidth Bound).</button>
             <button class="quiz-opt" type="button">C. Tensor Cores cannot execute FP16 instructions during autoregressive loops.</button>
           </div>
           <div class="quiz-feedback"></div>
+        </div>
+
+        <div class="admonition tip">
+          <div class="admonition-title">Recap</div>
+          <ul>
+            <li>Inference is a loop: tokenize, run a forward pass, pick a token, feed it back, repeat, then turn token IDs back into text.</li>
+            <li><strong>Prefill</strong> reads the whole prompt once and decides <strong>time to first token</strong>. <strong>Decode</strong> produces one token per pass and decides <strong>streaming speed</strong>.</li>
+            <li>Decode re-reads all the weights for very little math, so it is limited by <strong>memory bandwidth</strong>. Batching and quantization are the two direct remedies.</li>
+          </ul>
+          <p><strong>Now run</strong> <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/01_foundations_of_inference.ipynb" target="_blank" rel="noopener">Notebook 01</a>, then continue to Chapter 02 to learn how to measure all of this.</p>
         </div>
 
         <div id="mk-pager" class="mk-pager"></div>

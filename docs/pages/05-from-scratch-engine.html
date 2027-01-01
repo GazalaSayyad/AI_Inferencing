@@ -33,9 +33,42 @@
         </div>
         <h1>05. Building a High-Throughput LLM Inference Engine From Scratch</h1>
         <p>
-          Follow the implementation in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/05_from_scratch_inference_engine.ipynb" target="_blank" rel="noopener">05_from_scratch_inference_engine.ipynb</a>
+          The earlier chapters explained single techniques. An <strong>inference engine</strong> is the program that combines them to serve many users
+          from one GPU: it decides which requests run in each forward pass and where each request's KV cache lives in memory.
+          This chapter builds a small one. Follow the code in
+          <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/05_from_scratch_inference_engine.ipynb" target="_blank" rel="noopener">05_from_scratch_inference_engine.ipynb</a>
           and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/mini_engine.py" target="_blank" rel="noopener">src/mini_engine.py</a>.
         </p>
+
+        <div class="admonition tip">
+          <div class="admonition-title">What you will learn</div>
+          <ol>
+            <li>The order in which an engine's optimizations are added, and what problem each one removes.</li>
+            <li>How a continuous-batching scheduler fills slots, and how chunked prefill protects streaming users.</li>
+            <li>How a paged KV cache stores each request in fixed-size blocks through a block table.</li>
+            <li>How prefix caching lets requests share blocks safely with hashes and reference counts.</li>
+          </ol>
+        </div>
+
+        <h2>Key terms used in this chapter</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Term</th><th>Plain-language meaning</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Engine</strong></td><td>The serving program that owns the model and the GPU and runs the generation loop for many requests.</td></tr>
+              <tr><td><strong>Scheduler</strong></td><td>The part of the engine that chooses, for every step, which requests get compute.</td></tr>
+              <tr><td><strong>Slot</strong></td><td>One position in the batch. A batch of 4 has 4 slots.</td></tr>
+              <tr><td><strong>Head-of-line blocking</strong></td><td>A short request stuck waiting behind a long one.</td></tr>
+              <tr><td><strong>Token budget</strong></td><td>The maximum number of tokens the engine processes in one step (vLLM: <code>max_num_batched_tokens</code>).</td></tr>
+              <tr><td><strong>Block</strong></td><td>A fixed-size piece of KV-cache memory. vLLM's default holds 16 tokens.</td></tr>
+              <tr><td><strong>Block table</strong></td><td>A per-request list of block IDs, in token order. It maps the request's <em>logical</em> token positions to <em>physical</em> blocks.</td></tr>
+              <tr><td><strong>Fragmentation</strong></td><td>Memory that is free or reserved but cannot be used, because it is in the wrong place or the wrong size.</td></tr>
+              <tr><td><strong>Reference count</strong></td><td>How many requests are using a block. It is freed only when this reaches zero.</td></tr>
+              <tr><td><strong>Hash</strong></td><td>A short fingerprint of some data. Equal data gives an equal hash, which makes lookups fast.</td></tr>
+              <tr><td><strong>CUDA Graph</strong></td><td>A recorded sequence of GPU operations that can be replayed with one launch, avoiding per-operation overhead.</td></tr>
+            </tbody>
+          </table>
+        </div>
 
         <div class="card">
           <h2>Start from zero: schedule requests and place their KV memory</h2>
@@ -47,39 +80,53 @@ Request B: tokens [p q r _]            -> block table [5]</pre>
           <p>In Notebook 05, first compare static and continuous scheduling, then trace block allocation, and finally test whether reusing a matching prefix avoids repeated prefill.</p>
         </div>
 
-        <h2>1. The 7-Stage Engine Optimization Ladder</h2>
+        <h2>1. The Engine Optimization Ladder</h2>
+        <p>Engines are built in layers. Each layer removes one specific bottleneck, and the gain from each is very different. The figures below were
+        <strong>published by Eason Huang</strong> for a from-scratch engine running Qwen3-0.6B (BF16) on an RTX 3060 12 GB. They are his measurements, not
+        results from this repository's T4 runs, and are shown to give a sense of scale. The same write-up reports vLLM at 2,176 tok/s on that setup.</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Stage</th><th>Bottleneck Eliminated</th><th>Mechanism Implemented</th><th>Ref. Throughput</th></tr></thead>
+            <thead><tr><th>Stage added</th><th>Bottleneck it removes</th><th>Mechanism</th><th>Published peak throughput</th></tr></thead>
             <tbody>
-              <tr><td><strong>1. Static Batching</strong></td><td>Batch=1 memory wall</td><td>Fixed rectangular left-padded batches</td><td>150 tok/s</td></tr>
-              <tr><td><strong>2. KV Caching</strong></td><td><code>O(N²)</code> recomputation</td><td>Cache K/V per layer across steps</td><td>420 tok/s</td></tr>
-              <tr><td><strong>3. Continuous Batching</strong></td><td>Head-of-line blocking &amp; EOS stalls</td><td>Iteration-level slot eviction &amp; backfill</td><td>890 tok/s</td></tr>
-              <tr><td><strong>4. Chunked Prefill</strong></td><td>Prefill-induced Decode ITL spikes</td><td>Cap <code>max_num_batched_tokens</code> per step</td><td>1,120 tok/s</td></tr>
-              <tr><td><strong>5. FlashAttn + Ragged</strong></td><td>PAD token FLOPs &amp; <code>O(N²)</code> HBM</td><td>Varlen packed tensors + SDPA SRAM tiling</td><td>1,480 tok/s</td></tr>
-              <tr><td><strong>6. Paged KV + Prefix Cache</strong></td><td>Contiguous VRAM fragmentation (60–80% waste)</td><td>16-tok physical blocks + SHA-256 hash reuse</td><td>1,790 tok/s</td></tr>
-              <tr><td><strong>7. CUDA Graphs + Compile</strong></td><td>Python CPU dispatch overhead</td><td><code>torch.compile(..., mode="reduce-overhead")</code></td><td><strong>2,143 tok/s</strong></td></tr>
+              <tr><td><strong>1. KV caching</strong></td><td>Recomputing the whole sequence for every token</td><td>Store Keys and Values per layer (Chapter 04)</td><td>150 tok/s</td></tr>
+              <tr><td><strong>2. Continuous batching</strong></td><td>Head-of-line blocking; finished requests holding slots</td><td>Re-form the batch after every step</td><td>224 tok/s</td></tr>
+              <tr><td><strong>3. Chunked prefill</strong></td><td>A long prompt stalling users who are streaming</td><td>Cap tokens per step (<code>max_num_batched_tokens</code>)</td><td>222 tok/s</td></tr>
+              <tr><td><strong>4. FlashAttention + ragged batches</strong></td><td>Compute spent on <code>PAD</code> tokens; the <code>N × N</code> attention table</td><td>Pack variable-length sequences with no padding; fused attention kernel</td><td>577 tok/s</td></tr>
+              <tr><td><strong>5. Paged KV cache</strong></td><td>Memory reserved for the maximum context and never used</td><td>Fixed-size blocks and per-request block tables</td><td>1,315 tok/s</td></tr>
+              <tr><td><strong>6. Prefix caching</strong></td><td>Prefilling the same system prompt again and again</td><td>Hash-matched shared blocks</td><td>1,296 tok/s</td></tr>
+              <tr><td><strong>7. CUDA Graphs</strong></td><td>Launch overhead of many small GPU operations</td><td>Record the decode step once, replay it</td><td>1,380 tok/s</td></tr>
+              <tr><td><strong>8. Overlap scheduling</strong></td><td>The GPU idling while the CPU plans the next step</td><td>Plan the next batch while the GPU is still running</td><td>1,451 tok/s</td></tr>
+              <tr><td><strong>9. <code>torch.compile</code> + tuning</strong></td><td>Remaining Python and framework overhead</td><td>Compile the model's forward pass</td><td><strong>2,143 tok/s</strong></td></tr>
             </tbody>
           </table>
         </div>
         <div class="chart-wrap" style="margin-bottom:1.25rem;">
-          <canvas id="ladder-canvas" width="880" height="245"></canvas>
+          <canvas id="ladder-canvas" width="880" height="290"></canvas>
         </div>
+        <p><strong>How to read the ladder:</strong> two steps barely change peak throughput (chunked prefill, prefix caching). That is expected. Chunked prefill
+        exists to keep <em>latency</em> smooth, and prefix caching helps only when prompts share a beginning, which this benchmark's prompts did not.
+        An optimization should be judged on the metric it targets.</p>
 
         <h2>2. Continuous Batching + Chunked Prefill (<code>ContinuousScheduler</code>)</h2>
-        <p>In <code>src/mini_engine.py</code>, <code>ContinuousScheduler.step_plan()</code> executes four strict phases every iteration—ensuring new long-prompt prefills never starve streaming decode users:</p>
+        <p>A scheduler runs once per engine step and answers one question: <em>which tokens go into the next forward pass?</em> In <code>src/mini_engine.py</code>, <code>ContinuousScheduler.step_plan()</code> does four things in a fixed order. The order is what guarantees that a new long prompt cannot starve users who are already receiving tokens:</p>
         <ol>
-          <li><strong>Evict &amp; Free:</strong> Any request reaching <code>EOS</code> or <code>max_new_tokens</code> immediately frees its physical KV blocks back to <code>PagedKVPool</code>.</li>
-          <li><strong>Admit &amp; Match Prefix:</strong> Waiting requests enter open slots up to <code>max_batch_reqs</code>, checking <code>PrefixCacheManager.match_prefix()</code> first.</li>
-          <li><strong>Decode Priority:</strong> Every prefilled active request is allocated <code>1</code> token from <code>token_budget</code> first—protecting streaming TPOT/ITL!</li>
-          <li><strong>Chunked Prefill Remainder:</strong> Remaining <code>max_num_batched_tokens</code> budget is sliced into prefill chunks (<code>min(req.remaining_prefill, token_budget)</code>).</li>
+          <li><strong>Remove finished requests.</strong> A request that produced its end-of-sequence token (<code>EOS</code>) or reached <code>max_new_tokens</code> leaves, and its KV blocks go back to the pool.</li>
+          <li><strong>Admit waiting requests.</strong> Free slots (up to <code>max_batch_reqs</code>) are filled from the queue. Each new prompt is first checked against the prefix cache, so already-computed blocks are reused.</li>
+          <li><strong>Decode first.</strong> Every request that has finished prefill gets 1 token of the step's token budget. Streaming users are served before anything else, which keeps their inter-token latency steady.</li>
+          <li><strong>Prefill with what is left.</strong> The remaining budget is spent on new prompts, in chunks of <code>min(req.remaining_prefill, token_budget)</code>. A 4,000-token prompt with a budget of 512 is spread over about eight steps instead of freezing everyone for one long step.</li>
         </ol>
 
         <h2>3. Interactive PagedAttention (<code>PagedKVPool</code>) + Prefix Cache Simulator</h2>
         <p>
-          Instead of pre-allocating <code>[B, max_model_len, H, D]</code> contiguously, <code>PagedKVPool</code> allocates a single physical pool
-          <code>[num_layers, num_blocks, block_size, num_kv_heads, head_dim]</code> and tracks per-request <code>block_table: List[int]</code>
-          plus reference counts (<code>ref_counts</code>) for zero-copy prefix sharing. Experiment with allocating &amp; freeing blocks below:
+          The simple way to store KV caches is one contiguous region per request, sized for the longest context allowed
+          (<code>[B, max_model_len, H, D]</code>). Most requests use a small part of it, and the rest is reserved but empty. The vLLM paper measured
+          that only 20–38% of such memory held real token data.
+        </p>
+        <p>
+          <strong>PagedAttention</strong> borrows the idea of virtual memory from operating systems. <code>PagedKVPool</code> allocates one large pool,
+          <code>[num_layers, num_blocks, block_size, num_kv_heads, head_dim]</code>, cut into equal blocks. A request takes a block only when it has tokens
+          to put there, and records the block IDs in its <code>block_table</code>. The blocks do not need to be next to each other. The most a request can
+          waste is the unused part of its last block. Try allocating and freeing blocks:
         </p>
 
         <div id="interactive-paged" class="card" style="margin:1rem 0;">
@@ -104,15 +151,32 @@ Request B: tokens [p q r _]            -> block table [5]</pre>
 
         <h2>4. Hash-Chained Automatic Prefix Caching (<code>PrefixCacheManager</code>)</h2>
         <p>
-          Each full 16-token block is keyed by <code>sha256(f"{parent_hash}:{token_chunk}")</code>. Chaining <code>parent_hash</code> ensures
-          a block matches <em>only</em> when the entire preceding prefix is identical—allowing concurrent sessions sharing a 1,000-token system prompt
-          to retain identical physical blocks (<code>pool.retain_block(blk_id)</code>) and skip Prefill in <code>O(1)</code>!
+          Many requests begin with the same text, such as a system prompt. Once blocks exist, that shared beginning can be stored once and used by all.
+          Each <em>full</em> 16-token block gets a key: <code>sha256(f"{parent_hash}:{token_chunk}")</code>. The key includes the hash of the block before it
+          (the <em>parent</em>), so two blocks have the same key only if <strong>everything from the start of the prompt up to that block is identical</strong>.
+          This matters because a token's Keys and Values depend on all the tokens before it.
+        </p>
+        <p>
+          A new request walks its prompt block by block. While the keys are found in the cache, it adds those existing blocks to its block table
+          (<code>pool.retain_block(blk_id)</code> raises their reference count) and skips prefill for them. At the first miss it starts computing.
+          A 1,000-token shared system prompt therefore costs one lookup per block instead of a 1,000-token prefill.
         </p>
 
         <details class="deep-dive">
-          <summary>Why Non-Contiguous Block Tables Enable Copy-on-Write (CoW) Beam Search &amp; Multi-Turn Reuse</summary>
+          <summary>How sharing stays safe: reference counts</summary>
           <p>When two requests share blocks <code>#0</code> and <code>#1</code>, <code>ref_counts[0] = 2</code> and <code>ref_counts[1] = 2</code>. If Request A completes and calls <code>free_request_blocks()</code>, <code>ref_counts[0]</code> decrements to <code>1</code>—keeping the shared system prompt KV states alive in HBM for Request B (and future requests) without copying a single byte. Only the final partial block where outputs diverge gets a newly allocated physical block.</p>
         </details>
+
+        <div class="admonition tip">
+          <div class="admonition-title">Recap</div>
+          <ul>
+            <li><strong>Continuous batching</strong> re-forms the batch every step; <strong>chunked prefill</strong> gives decode tokens priority and limits how much prompt is processed per step.</li>
+            <li>A <strong>paged KV cache</strong> stores each request in fixed-size blocks listed in a block table, so memory is used only for tokens that exist.</li>
+            <li><strong>Prefix caching</strong> shares blocks between requests with identical beginnings; chained hashes make matches exact and reference counts make freeing safe.</li>
+            <li>Judge each optimization on the metric it targets: throughput, latency, or memory.</li>
+          </ul>
+          <p><strong>Now run</strong> <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/05_from_scratch_inference_engine.ipynb" target="_blank" rel="noopener">Notebook 05</a>, then continue to Chapter 06.</p>
+        </div>
 
         <div id="mk-pager" class="mk-pager"></div>
       </article>

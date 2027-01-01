@@ -20,7 +20,7 @@
         { id: "step-02", label: "02. Metrics, Batching & Queuing", path: "pages/02-metrics-and-batching.html", desc: "TTFT, TPOT, Goodput SLOs, left-padding waste, knee point & Little's Law" },
         { id: "step-03", label: "03. Formats, PTQ & Marlin Kernels", path: "pages/03-formats-and-quantization.html", desc: "Safetensors mmap, ONNX, GGUF, GPTQ/AWQ/NF4, SmoothQuant, FP8 & Marlin" },
         { id: "step-04", label: "04. KV Cache, FlashAttn & SpecDec", path: "pages/04-kv-cache-and-optimizations.html", desc: "O(N²) to O(N) KV cache, MHA/MQA/GQA/MLA, FlashAttention SRAM tiling & Speculative Decoding" },
-        { id: "step-05", label: "05. From-Scratch Inference Engine", path: "pages/05-from-scratch-engine.html", desc: "Eason Huang 150->2,143 tok/s ladder, ContinuousScheduler, PagedKVPool, PrefixCacheManager" },
+        { id: "step-05", label: "05. From-Scratch Inference Engine", path: "pages/05-from-scratch-engine.html", desc: "Engine optimization ladder, ContinuousScheduler, PagedKVPool, PrefixCacheManager" },
         { id: "step-06", label: "06. Serving Engines & Cloud llm-d", path: "pages/06-serving-engines-and-cloud.html", desc: "vLLM V1 vs SGLang RadixAttention vs TRT-LLM, XGrammar, GKE Gateway & P/D Disaggregation" },
         { id: "step-07", label: "07. Triton, Evals, MoE & SRE Ops", path: "pages/07-kernels-moe-and-ops.html", desc: "@triton.jit RMSNorm, Perplexity/KL-Div, Sparse MoE, TP/PP/EP/DP, Unit Economics & Runbooks" },
       ],
@@ -215,7 +215,7 @@
     // Also include glossary concepts if glossary.js is loaded or via fallback keywords
     const GLOSSARY_PREVIEW = [
       { term: "HBM vs. SRAM & Roofline Ridge Point", sub: "T4 65 TFLOPS / 320 GB/s = 203 FLOP/B", url: rootPrefix + "lab.html#sec-5-searchable-40-term-deep-technical-glossary" },
-      { term: "Marlin Kernel (W4A16 Register Dequant)", sub: "3.8x decode speedup without HBM dequant round-trip", url: rootPrefix + "pages/03-formats-and-quantization.html" },
+      { term: "Marlin Kernel (W4A16 Register Dequant)", sub: "4-bit weights unpacked in registers: near-4x faster matmul than FP16", url: rootPrefix + "pages/03-formats-and-quantization.html" },
       { term: "SGLang RadixAttention vs vLLM APC", sub: "LRU Radix Tree prefix sharing vs SHA-256 block hashing", url: rootPrefix + "pages/06-serving-engines-and-cloud.html" },
       { term: "GKE Inference Gateway (llm-d)", sub: "Prefix-aware L7 routing & Prefill-Decode disaggregation", url: rootPrefix + "pages/06-serving-engines-and-cloud.html" },
       { term: "Triton @triton.jit Fused RMSNorm", sub: "Single-pass SRAM row normalization", url: rootPrefix + "pages/07-kernels-moe-and-ops.html" },

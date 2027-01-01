@@ -33,9 +33,38 @@
         </div>
         <h1>02. Performance Metrics, Batching &amp; Open-Loop Queuing</h1>
         <p>
-          Implement these measurements in <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/02_performance_metrics.ipynb" target="_blank" rel="noopener">02_performance_metrics.ipynb</a>
-          and <a href="https://github.com/GazalaSayyad/AI_Inferencing/blob/main/src/moe_and_evals.py" target="_blank" rel="noopener">src/moe_and_evals.py</a>.
+          You cannot improve what you have not measured. This chapter defines the numbers used to judge an inference service, shows how
+          <strong>batching</strong> trades one of them against another, and explains why a server that looks fine in a simple test can still
+          be slow under real traffic. Run the measurements yourself in
+          <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/02_performance_metrics.ipynb" target="_blank" rel="noopener">02_performance_metrics.ipynb</a>.
         </p>
+
+        <div class="admonition tip">
+          <div class="admonition-title">What you will learn</div>
+          <ol>
+            <li>The five core metrics: TTFT, TPOT, end-to-end latency, throughput and goodput.</li>
+            <li>What a batch is, why batching raises throughput, and what padding wastes.</li>
+            <li>How to find the <strong>knee point</strong>: the largest batch that still meets your latency target.</li>
+            <li>Why random (open-loop) arrivals create queues, and why waiting time rises steeply near full load.</li>
+          </ol>
+        </div>
+
+        <h2>Key terms used in this chapter</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Term</th><th>Plain-language meaning</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Latency</strong></td><td>How long one request waits. Lower is better for the user.</td></tr>
+              <tr><td><strong>Throughput</strong></td><td>How much work the server finishes per second, across all users. Higher is better for cost.</td></tr>
+              <tr><td><strong>Batch</strong></td><td>Several requests processed together in one forward pass. <code>B</code> is the batch size.</td></tr>
+              <tr><td><strong>Padding</strong></td><td>Filler tokens added to short prompts so every row in a batch has the same length.</td></tr>
+              <tr><td><strong>SLO</strong> (service-level objective)</td><td>A target you promise, for example "TTFT ≤ 250 ms".</td></tr>
+              <tr><td><strong>Percentile (P50, P95, P99)</strong></td><td>P95 = 95% of requests were at least this fast. Percentiles show the slow tail that an average hides.</td></tr>
+              <tr><td><strong>Utilization (ρ)</strong></td><td>The share of time the server is busy: arrival rate ÷ the rate it can serve.</td></tr>
+              <tr><td><strong>Closed-loop / open-loop</strong></td><td>Closed-loop: each client waits for its answer before sending again. Open-loop: requests arrive at random times no matter how busy the server is.</td></tr>
+            </tbody>
+          </table>
+        </div>
 
         <section class="formula-box">
           <h2>Start from zero: measure one request before tuning it</h2>
@@ -49,45 +78,62 @@
           <p>One request gives latency, not a capacity estimate. Repeat with concurrent requests and report both percentiles (such as p95/p99) and aggregate tokens per second.</p>
         </section>
 
-        <h2>1. The 5 Production Latency &amp; Throughput Metrics</h2>
+        <h2>1. The Five Core Latency &amp; Throughput Metrics</h2>
+        <p>Each metric is caused by a different part of the system, so each one points to a different fix.</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Metric</th><th>Definition &amp; Formula</th><th>Primary Hardware Driver</th></tr></thead>
+            <thead><tr><th>Metric</th><th>Definition</th><th>What mainly drives it</th></tr></thead>
             <tbody>
-              <tr><td><strong>TTFT</strong></td><td>Time from request arrival to token #1 emitted (Queue Wait + Prefill)</td><td>Prompt length <code>S</code>, prefix cache hits &amp; Tensor Core FLOPS</td></tr>
-              <tr><td><strong>TPOT / ITL</strong></td><td>Inter-Token Latency between consecutive decode tokens (ms/tok)</td><td>Model weights + KV cache bytes ÷ achieved HBM BW (MBU)</td></tr>
-              <tr><td><strong>E2E Latency</strong></td><td><code>TTFT + TPOT × (N_out − 1)</code></td><td>Both Prefill &amp; Decode + generated sequence length</td></tr>
-              <tr><td><strong>Throughput</strong></td><td><code>(Batch × 1000) / TPOT_ms</code> aggregate output tokens/sec</td><td>Batch size <code>B</code> raising Arithmetic Intensity</td></tr>
-              <tr><td><strong>Goodput</strong></td><td>Requests/sec that satisfy <em>both</em> <code>TTFT ≤ SLO</code> and <code>TPOT ≤ SLO</code></td><td>Optimal operating batch right before the Knee Point</td></tr>
+              <tr><td><strong>TTFT</strong> (time to first token)</td><td>Time from request arrival to the first output token = queue wait + prefill</td><td>Prompt length, queue length, GPU compute speed, prefix-cache hits</td></tr>
+              <tr><td><strong>TPOT / ITL</strong> (time per output token / inter-token latency)</td><td>ITL is the gap between two consecutive output tokens; TPOT is the average gap (ms/token)</td><td>Bytes of weights and KV cache read per step ÷ memory bandwidth; batch size</td></tr>
+              <tr><td><strong>E2E Latency</strong></td><td><code>TTFT + TPOT × (N_out − 1)</code></td><td>Both phases, plus how many tokens are generated</td></tr>
+              <tr><td><strong>Throughput</strong></td><td>Output tokens per second across all requests. During decode ≈ <code>(B × 1000) / TPOT_ms</code></td><td>Batch size: more requests share each read of the weights</td></tr>
+              <tr><td><strong>Goodput</strong></td><td>Requests per second that meet <em>every</em> SLO (for example both TTFT and TPOT)</td><td>Running at the largest batch that still meets the SLO</td></tr>
             </tbody>
           </table>
         </div>
 
         <h2>2. Static Batching Padding Waste vs. Continuous Batching</h2>
         <p>
-          In causal language models, naive batched generation requires <strong>left-padding</strong> (<code>tokenizer.padding_side = "left"</code>)
-          so the final real token of every prompt aligns at column <code>-1</code> to predict token #1. Rectangular static tensors waste both FLOPs
-          and KV VRAM on <code>PAD</code> positions, and force fast requests to sit idle waiting for the longest reply in the batch (head-of-line blocking).
+          Chapter 01 showed that decode re-reads all the weights to produce one token. If four requests share that read, you get four tokens for
+          almost the same memory traffic. That is <strong>batching</strong>, and it is the main source of throughput.
+        </p>
+        <p>
+          The simple way to batch is <strong>static batching</strong>: put several prompts in one rectangular tensor and run them until all are done.
+          It has two costs:
+        </p>
+        <ul>
+          <li><strong>Padding waste.</strong> A tensor needs rows of equal length, so shorter prompts are filled with <code>PAD</code> tokens. They are added on the
+            left (<code>tokenizer.padding_side = "left"</code>) so that every prompt's last real token lines up in the final column, where the next token is predicted.
+            The GPU still spends compute and KV memory on those filler positions.</li>
+          <li><strong>Head-of-line blocking.</strong> The batch ends when its <em>longest</em> answer ends. A request that needed 2 tokens keeps its slot, and
+            requests in the queue keep waiting.</li>
+        </ul>
+        <p>
+          <strong>Continuous batching</strong> fixes the second cost. The scheduler re-forms the batch after <em>every</em> decode step: a finished request
+          leaves immediately and a waiting request takes its slot. Every production engine works this way. You implement it in Notebook 05.
         </p>
 
         <div class="grid-2" style="margin:1rem 0;">
           <div class="card">
             <h3>Static Batching (38% Wasted Slots)</h3>
-            <p style="font-size:0.84rem;color:var(--danger);font-weight:600;margin-bottom:0.5rem;">Short requests stall until R2 finishes; red <code>×</code> slots burn HBM bandwidth.</p>
+            <p style="font-size:0.84rem;color:var(--danger);font-weight:600;margin-bottom:0.5rem;">Each row is a batch slot over time. Short requests wait until R2 finishes; every <code>×</code> is a step that produced nothing useful.</p>
             <div id="sched-static"></div>
           </div>
           <div class="card">
             <h3>Continuous Batching (0% Idle Slots)</h3>
-            <p style="font-size:0.84rem;color:var(--accent-2);font-weight:600;margin-bottom:0.5rem;">Finished slots evict on EOS and immediately backfill R4–R6.</p>
+            <p style="font-size:0.84rem;color:var(--accent-2);font-weight:600;margin-bottom:0.5rem;">When a request emits its end-of-sequence token (EOS), its slot is given to R4–R6 on the next step.</p>
             <div id="sched-cont"></div>
           </div>
         </div>
 
         <h2>3. Interactive Knee-Point &amp; Goodput SLO Simulator</h2>
         <p>
-          Batching reuses fetched HBM weights across <code>B</code> concurrent requests, scaling throughput linearly at first.
-          Eventually compute or KV bandwidth saturates and TPOT breaches your interactive SLO (the <strong>Knee Point</strong>),
-          collapsing <strong>Goodput</strong> to zero. Drag the sliders below to locate the Knee Point under different SLOs:
+          A bigger batch is not free. At first, throughput rises almost in proportion to the batch size <code>B</code> while each user's TPOT barely changes.
+          Past some size the GPU runs out of spare compute or bandwidth: each step takes longer, so every user's TPOT rises.
+          The <strong>knee point</strong> is the batch size where TPOT crosses your SLO. Beyond it, raw throughput may still go up, but
+          no request meets the target, so <strong>goodput</strong> falls to zero. The simulator below uses an illustrative model (not measured data);
+          Notebook 02 measures the real curve on a T4. Move the sliders to see where the knee falls:
         </p>
 
         <div id="interactive-metrics" class="card" style="margin:1rem 0;">
@@ -127,14 +173,22 @@ goodput_req_s = req_per_sec if slo_met else 0.0</pre>
 
         <h2>4. Closed-Loop vs. Open-Loop Poisson Queuing (Little's Law)</h2>
         <p>
-          A classic benchmarking trap is relying on <strong>closed-loop</strong>
-          benchmarks (e.g., 8 client threads waiting for each response before firing the next). When server latency doubles, closed-loop clients
-          automatically halve their arrival rate—hiding queuing collapse! Real traffic arrives <strong>open-loop</strong> (Poisson/bursty) at rate $\lambda$:
+          The batch sweep above is a <strong>closed-loop</strong> test: a fixed number of clients each wait for an answer before sending the next request.
+          If the server slows down, those clients automatically send less often, so a queue never builds and the test looks healthy.
+          Real users behave differently. They arrive <strong>open-loop</strong>: at random times, at an average rate λ (lambda) requests per second,
+          whether or not the server is keeping up. If the server can finish μ (mu) requests per second, its <strong>utilization</strong> is ρ = λ / μ.
+          For the simplest queue model (one server, random arrivals, called M/M/1) the average wait is:
         </p>
         <div class="formula-box">
-          Little's Law: L = λ × W   (In-flight requests = Arrival Rate × Average Latency)<br/>
-          Server Utilization: ρ = λ / μ   |   M/M/1 Queue Wait: W_q = (1 / μ) × [ρ / (1 − ρ)]
+          Utilization: ρ = λ / μ<br/>
+          Average queue wait (M/M/1): W_q = (1 / μ) × ρ / (1 − ρ)<br/>
+          Little's Law: L = λ × W   (requests in the system = arrival rate × average time in the system)
         </div>
+        <p>
+          The term <code>ρ / (1 − ρ)</code> is the whole story. At ρ = 0.5 it equals 1; at 0.9 it equals 9; at 0.98 it equals 49.
+          A small increase in traffic near full load causes a very large increase in waiting, and that wait is added to every user's TTFT.
+          This is why services are planned with headroom instead of at 100% utilization.
+        </p>
 
         <div class="card" style="margin:1rem 0;">
           <h3>Interactive Open-Loop Queue Collapse Explorer</h3>
@@ -151,26 +205,43 @@ goodput_req_s = req_per_sec if slo_met else 0.0</pre>
           <div class="kpi-strip">
             <div class="kpi"><div class="label">Arrival Rate λ</div><div id="p2-lambda" class="val">--</div></div>
             <div class="kpi"><div class="label">Mean Queue Wait</div><div id="p2-wait" class="val">--</div></div>
-            <div class="kpi"><div class="label">Est. P99 Queue Wait</div><div id="p2-p99" class="val">--</div></div>
+            <div class="kpi"><div class="label">Approx. P99 Queue Wait</div><div id="p2-p99" class="val">--</div></div>
             <div class="kpi"><div class="label">In-Flight Requests L</div><div id="p2-inflight" class="val">--</div></div>
           </div>
         </div>
 
-        <p>Verified results from <code>simulate_poisson_queue()</code> in <code>src/moe_and_evals.py</code>:</p>
-        <ul>
-          <li>At <code>ρ = 0.30</code>: <code>P50 = 0.0 ms</code>, <code>P99 = 215.2 ms</code>, <code>0</code> KV preemptions</li>
-          <li>At <code>ρ = 0.75</code>: <code>P50 = 66.0 ms</code>, <code>P99 = 392.1 ms</code>, <code>0</code> KV preemptions</li>
-          <li>At <code>ρ = 0.96</code>: <code>P50 = 245.6 ms</code>, <code>P99 = 1050.9 ms</code>, <strong><code>47</code> KV preemptions</strong>!</li>
-        </ul>
+        <p>Results from the seeded simulation <code>simulate_poisson_queue()</code> in <code>src/moe_and_evals.py</code> (300 requests, service rate 20 req/s). Notebook 02, Step 5 runs the same experiment:</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Utilization ρ</th><th>P50 queue wait</th><th>P99 queue wait</th><th>Times more than 12 requests were in the system</th></tr></thead>
+            <tbody>
+              <tr><td>0.30</td><td>0.0 ms</td><td>215.2 ms</td><td>0</td></tr>
+              <tr><td>0.75</td><td>66.0 ms</td><td>392.1 ms</td><td>0</td></tr>
+              <tr><td>0.96</td><td>245.6 ms</td><td>1,050.9 ms</td><td>47</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The last column matters for LLM serving: each in-flight request holds KV-cache memory. When more requests pile up than the KV cache can hold, the engine must pause (<em>preempt</em>) some of them, which makes latency worse still.</p>
 
         <div class="quiz-box" data-quiz data-answer="2" data-explain="Closed-loop benchmarks pause sending new requests while waiting for responses, artificially throttling arrival rate λ when latency rises—masking the 1/(1−ρ) open-loop queuing cliff.">
-          <strong>Quick Engineering Check:</strong> Why do production LLM clusters often suffer P99 latency collapses under real user traffic despite passing closed-loop concurrency=16 benchmarks?
+          <strong>Check your understanding:</strong> A service passes a closed-loop test with 16 clients, yet its P99 latency collapses under real user traffic. Why?
           <div class="quiz-options">
             <button class="quiz-opt" type="button">A. Closed-loop benchmarks disable KV caching automatically.</button>
             <button class="quiz-opt" type="button">B. Open-loop users always send 16x longer prompts than closed-loop scripts.</button>
             <button class="quiz-opt" type="button">C. Closed-loop workers back off when latency rises, hiding queue explosion as ρ → 1.0 under Poisson arrivals.</button>
           </div>
           <div class="quiz-feedback"></div>
+        </div>
+
+        <div class="admonition tip">
+          <div class="admonition-title">Recap</div>
+          <ul>
+            <li><strong>TTFT</strong> comes from queue wait plus prefill. <strong>TPOT</strong> comes from decode. Report them separately, with percentiles.</li>
+            <li><strong>Batching</strong> raises throughput because requests share each read of the weights. Static batching wastes slots; continuous batching refills them every step.</li>
+            <li>The <strong>knee point</strong> is the largest batch that still meets the SLO. <strong>Goodput</strong> counts only the work that does.</li>
+            <li>Under <strong>open-loop</strong> traffic, waiting time grows like <code>ρ / (1 − ρ)</code>, so plan for headroom.</li>
+          </ul>
+          <p><strong>Now run</strong> <a href="https://colab.research.google.com/github/GazalaSayyad/AI_Inferencing/blob/main/notebooks/02_performance_metrics.ipynb" target="_blank" rel="noopener">Notebook 02</a>, then continue to Chapter 03.</p>
         </div>
 
         <div id="mk-pager" class="mk-pager"></div>
