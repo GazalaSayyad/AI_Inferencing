@@ -29,7 +29,7 @@
     });
   }
 
-  /* Home Page: Interactive Architecture Node Inspector + Reference Filter */
+  /* Home Page: Interactive Architecture Node Inspector */
   function initHomeInteractive() {
     const nodeBtns = document.getElementById("arch-node-buttons");
     const nodeDetail = document.getElementById("arch-node-detail");
@@ -86,22 +86,6 @@
         nodeBtns.appendChild(b);
       });
       render(0);
-    }
-
-    const refFilter = document.getElementById("ref-filter-row");
-    const refCards = document.querySelectorAll("#ref-library .ref-card");
-    if (refFilter && refCards.length) {
-      refFilter.querySelectorAll("button").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const topic = btn.getAttribute("data-topic");
-          refFilter.querySelectorAll("button").forEach((b) => b.classList.remove("active"));
-          btn.classList.add("active");
-          refCards.forEach((c) => {
-            const ok = topic === "all" || (c.getAttribute("data-topics") || "").includes(topic);
-            c.style.display = ok ? "flex" : "none";
-          });
-        });
-      });
     }
   }
 

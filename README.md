@@ -72,23 +72,31 @@ This repository covers the following production learning path:
 
 ```text
 AI_Inferencing/
-├── .github/workflows/deploy-pages.yml   # Auto-deploys docs/ to GitHub Pages on push to main
-├── docs/                                # Zero-build interactive GitHub Pages site + simulators
-│   ├── index.html
-│   ├── styles.css
-│   ├── glossary.js                      # 38-term deep technical encyclopedia
-│   ├── HANDBOOK.md                      # Deep mathematical & systems reference guide
-│   └── app.js
-├── notebooks/                           # 7 standalone step-by-step Google Colab notebooks
+├── .github/workflows/deploy-pages.yml   # Deploys docs/ to GitHub Pages on push to main
+├── docs/                                # Static site (no build step)
+│   ├── index.html                       # Home page and learning path
+│   ├── lab.html                         # All interactive simulators + glossary
+│   ├── pages/                           # Chapters 01-07
+│   ├── app.js, chapters.js              # Interactive widgets
+│   ├── mkdocs-shell.js                  # Sidebar, search, table of contents
+│   ├── glossary.js                      # Glossary data
+│   └── styles.css, mkdocs.css
+├── notebooks/                           # 7 Colab notebooks (the source of truth; edit them directly)
 ├── src/
 │   ├── mini_engine.py                   # PagedKVPool, PrefixCacheManager, ContinuousScheduler
-│   ├── moe_and_evals.py                 # MoEConfig, Perplexity/KL-Div evals, Poisson queue simulator
-│   ├── parallelism_calc.py              # TP / PP / DP VRAM & AllReduce sharding calculator
-│   ├── unit_economics.py                # $/1M tokens & Goodput density economics calculator
-│   └── vllm_e2e_client.py               # OpenAI-compatible vLLM streaming load & /metrics client
-├── scripts/                             # Notebook generators and repository validator
-├── tests/
-│   └── test_engine.py                   # Unit tests for from-scratch engine primitives
+│   ├── moe_and_evals.py                 # MoE sizing, perplexity / KL divergence, queue simulator
+│   ├── parallelism_calc.py              # TP / PP / DP memory and AllReduce calculator
+│   ├── unit_economics.py                # Cost per 1M tokens
+│   ├── vllm_e2e_client.py               # Streaming load client and /metrics reader for vLLM
+│   ├── open_loop_benchmark.py           # Open-loop HTTP benchmark
+│   ├── infrastructure_lab.py            # Cache-aware routing and arrival simulations
+│   ├── distributed_inference_demo.py    # AllReduce collective demo (Gloo / NCCL)
+│   ├── hardware_interconnect_lab.py     # GPU topology inspection
+│   └── modality_lab.py                  # Vision-token and voice-latency budgets
+├── deploy/                              # Kubernetes manifest, Prometheus config, Grafana dashboard
+├── benchmarks/                          # Benchmark report template
+├── scripts/validate_repo.py             # Checks notebooks, docs pages and src syntax
+├── tests/                               # Unit tests (pytest)
 └── requirements.txt
 ```
 
