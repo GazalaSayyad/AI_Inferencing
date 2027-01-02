@@ -179,6 +179,90 @@ Request B: tokens [p q r _]            -> block table [5]</pre>
         </div>
 
         <div id="mk-pager" class="mk-pager"></div>
+
+        <!-- ARCH-DIAGRAM:05 -->
+        <section class="card" id="architecture-diagrams">
+          <h2>Visual Architecture: Paged KV Cache &amp; Hash-Chained Prefix Reuse</h2>
+          <p>
+            Instead of reserving one giant contiguous slab of VRAM per request, <strong>PagedAttention</strong> slices the KV cache into
+            fixed-size physical blocks (e.g., 16 tokens each), just like virtual memory pages in an operating system.
+            Two requests with the same system prompt simply point their block tables to the <strong>same physical block</strong>.
+          </p>
+
+          <div class="analogy-card">
+            <div class="analogy-label">Think of it like… Hotel housekeeping with smart room keys</div>
+            <p><strong>Static batching</strong> locks the whole floor until the slowest guest checks out, wasting rooms behind closed doors (<code>57.8%</code> slot utilization). <strong>Continuous batching</strong> lets finished guests leave immediately so the next person in the lobby moves right in (<code>100%</code> utilization). <strong>PagedAttention</strong> gives each guest a flexible list of small 16-token lockers instead of reserving a penthouse suite up front — and <strong>prefix caching</strong> lets every guest share the exact same welcome manual locker until the last reader checks out (<code>ref=0</code>).</p>
+          </div>
+
+          <div class="arch-figure">
+            <div class="arch-figure-title">Logical Request Block Tables → Shared Physical KV Pool (with Reference Counts)</div>
+            <svg viewBox="0 0 880 215" role="img" aria-label="PagedAttention block table and prefix cache sharing diagram">
+              <defs>
+                <marker id="arr5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb"/>
+                </marker>
+                <marker id="arr5p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill="#7c3aed"/>
+                </marker>
+              </defs>
+              <!-- Req A -->
+              <rect x="20" y="20" width="235" height="72" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6"/>
+              <text x="137" y="42" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e3a8a">Request A (Block Table)</text>
+              <rect x="34" y="52" width="64" height="28" rx="5" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.3"/>
+              <text x="66" y="70" text-anchor="middle" font-size="9.8" font-weight="700" fill="#5b21b6">L0 → P2</text>
+              <rect x="106" y="52" width="64" height="28" rx="5" fill="#fff" stroke="#2563eb" stroke-width="1.3"/>
+              <text x="138" y="70" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1e40af">L1 → P5</text>
+              <rect x="178" y="52" width="64" height="28" rx="5" fill="#fff" stroke="#2563eb" stroke-width="1.3"/>
+              <text x="210" y="70" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1e40af">L2 → P1</text>
+
+              <!-- Req B -->
+              <rect x="20" y="122" width="235" height="72" rx="10" fill="#dcfce7" stroke="#059669" stroke-width="1.6"/>
+              <text x="137" y="144" text-anchor="middle" font-size="11.5" font-weight="700" fill="#064e3b">Request B (Block Table)</text>
+              <rect x="34" y="154" width="64" height="28" rx="5" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.3"/>
+              <text x="66" y="172" text-anchor="middle" font-size="9.8" font-weight="700" fill="#5b21b6">L0 → P2</text>
+              <rect x="106" y="154" width="64" height="28" rx="5" fill="#fff" stroke="#059669" stroke-width="1.3"/>
+              <text x="138" y="172" text-anchor="middle" font-size="9.8" font-weight="700" fill="#065f46">L1 → P4</text>
+
+              <!-- Physical KV Pool -->
+              <rect x="400" y="18" width="460" height="178" rx="12" fill="#f8fafc" stroke="#334155" stroke-width="1.8"/>
+              <text x="630" y="40" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">Physical KV Block Pool in GPU VRAM (16 tokens / block)</text>
+
+              <rect x="422" y="56" width="128" height="52" rx="8" fill="#e2e8f0" stroke="#64748b" stroke-width="1.2"/>
+              <text x="486" y="79" text-anchor="middle" font-size="11" font-weight="700" fill="#334155">Block P0 (Free)</text>
+              <text x="486" y="95" text-anchor="middle" font-size="9.5" fill="#475569">ref=0</text>
+
+              <rect x="566" y="56" width="128" height="52" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+              <text x="630" y="79" text-anchor="middle" font-size="11" font-weight="700" fill="#1e3a8a">Block P1 (Req A)</text>
+              <text x="630" y="95" text-anchor="middle" font-size="9.5" fill="#1e40af">ref=1 • user tail</text>
+
+              <rect x="710" y="56" width="128" height="52" rx="8" fill="#ede9fe" stroke="#7c3aed" stroke-width="2.2"/>
+              <text x="774" y="79" text-anchor="middle" font-size="11" font-weight="700" fill="#4c1d95">Block P2 (SHARED)</text>
+              <text x="774" y="95" text-anchor="middle" font-size="9.5" font-weight="700" fill="#5b21b6">ref=2 • system prompt</text>
+
+              <rect x="422" y="124" width="128" height="52" rx="8" fill="#e2e8f0" stroke="#64748b" stroke-width="1.2"/>
+              <text x="486" y="147" text-anchor="middle" font-size="11" font-weight="700" fill="#334155">Block P3 (Free)</text>
+              <text x="486" y="163" text-anchor="middle" font-size="9.5" fill="#475569">ref=0</text>
+
+              <rect x="566" y="124" width="128" height="52" rx="8" fill="#dcfce7" stroke="#059669" stroke-width="1.5"/>
+              <text x="630" y="147" text-anchor="middle" font-size="11" font-weight="700" fill="#064e3b">Block P4 (Req B)</text>
+              <text x="630" y="163" text-anchor="middle" font-size="9.5" fill="#065f46">ref=1 • user q</text>
+
+              <rect x="710" y="124" width="128" height="52" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+              <text x="774" y="147" text-anchor="middle" font-size="11" font-weight="700" fill="#1e3a8a">Block P5 (Req A)</text>
+              <text x="774" y="163" text-anchor="middle" font-size="9.5" fill="#1e40af">ref=1 • user q</text>
+
+              <!-- Mapping arrows -->
+              <path d="M 255 56 C 320 56, 360 112, 710 82" fill="none" stroke="#7c3aed" stroke-width="1.9" stroke-dasharray="5,3" marker-end="url(#arr5p)"/>
+              <path d="M 255 158 C 330 158, 360 112, 710 92" fill="none" stroke="#7c3aed" stroke-width="1.9" stroke-dasharray="5,3" marker-end="url(#arr5p)"/>
+              <path d="M 255 76 L 564 82" fill="none" stroke="#2563eb" stroke-width="1.5" marker-end="url(#arr5)"/>
+              <path d="M 255 174 L 564 150" fill="none" stroke="#059669" stroke-width="1.5" marker-end="url(#arr5)"/>
+            </svg>
+            <div class="arch-caption">
+              <strong>Why this beats contiguous reservation:</strong> In Notebook 05's simulation, contiguous pre-allocation wastes <strong>92.6%</strong> of reserved slots (<code>7.4%</code> utilized), whereas paging jumps to <strong>96.9%</strong> utilization (<strong>13.13× smaller footprint</strong>). <strong>Block P2</strong> stays alive until <em>both</em> Request A and Request B finish (<code>ref</code> drops to 0).
+            </div>
+          </div>
+        </section>
+
       </article>
     </main>
     <aside id="mk-toc" class="mk-toc"></aside>

@@ -47,6 +47,34 @@
           (<code>Qwen/Qwen2.5-0.5B-Instruct</code>), so no paid hardware or access token is required.
         </div>
 
+        <h2>Verified Tesla T4 Benchmark Highlights (Measured in This Repo)</h2>
+        <div class="t4-strip">
+          <div class="t4-stat">
+            <div class="t4-stat-val">2.36×</div>
+            <div class="t4-stat-lbl">KV cache speedup (warmed-up, 60 tokens — Nb 04)</div>
+          </div>
+          <div class="t4-stat">
+            <div class="t4-stat-val">129×</div>
+            <div class="t4-stat-lbl">Less attention working VRAM at N=4096 (Nb 04)</div>
+          </div>
+          <div class="t4-stat">
+            <div class="t4-stat-val">13.13×</div>
+            <div class="t4-stat-lbl">Smaller KV footprint via PagedAttention (Nb 05)</div>
+          </div>
+          <div class="t4-stat">
+            <div class="t4-stat-val">4.81×</div>
+            <div class="t4-stat-lbl"><code>torch.compile</code> speedup vs. eager (Nb 05)</div>
+          </div>
+          <div class="t4-stat">
+            <div class="t4-stat-val">182.4</div>
+            <div class="t4-stat-lbl">vLLM peak tok/s at conc=8 on T4 (Nb 06)</div>
+          </div>
+          <div class="t4-stat">
+            <div class="t4-stat-val">7.96×</div>
+            <div class="t4-stat-lbl">Fused Triton RMSNorm vs. PyTorch (Nb 07)</div>
+          </div>
+        </div>
+
         <h2>The Learning Path, in Order</h2>
         <p>Each chapter depends on the ones before it. Work through them in sequence.</p>
         <div class="table-wrap">

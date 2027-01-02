@@ -194,6 +194,74 @@ with safe_open("model.safetensors", framework="pt", device="cpu") as sf:
         </div>
 
         <div id="mk-pager" class="mk-pager"></div>
+
+        <!-- ARCH-DIAGRAM:03 -->
+        <section class="card" id="architecture-diagrams">
+          <h2>Visual Architecture: Safetensors File Layout &amp; Weight Quantization</h2>
+          <p>
+            Two separate decisions govern how a model sits on disk and in VRAM: the <strong>container format</strong>
+            (how bytes are framed and loaded) and the <strong>numeric precision</strong> (how many bits each weight uses).
+          </p>
+
+          <div class="analogy-card">
+            <div class="analogy-label">Think of it like… Packing winter coats for a flight</div>
+            <p>A <strong>Safetensors</strong> file is a labeled, transparent carry-on bag (instant inspection, nothing hidden). A legacy <strong>pickle <code>.bin</code></strong> file is a locked mystery suitcase that could contain anything. <strong>Quantization</strong> is vacuum-sealing thick coats into smaller bags — they always take less space, <em>unless</em> your runtime has to unpack every coat back to full size just to wear it (which is why <code>bitsandbytes</code> saves memory on a T4 while running slower than FP16!).</p>
+          </div>
+
+          <div class="arch-figure">
+            <div class="arch-figure-title">1. Inside a <code>.safetensors</code> File (Zero-Copy <code>mmap</code>, No Pickle Code)</div>
+            <svg viewBox="0 0 880 120" role="img" aria-label="Safetensors binary file layout diagram">
+              <rect x="16" y="24" width="128" height="62" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.8"/>
+              <text x="80" y="50" text-anchor="middle" font-size="11.5" font-weight="700" fill="#78350f">8-Byte Header Len</text>
+              <text x="80" y="68" text-anchor="middle" font-size="10" fill="#92400e">little-endian uint64</text>
+
+              <rect x="150" y="24" width="268" height="62" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.8"/>
+              <text x="284" y="48" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e3a8a">UTF-8 JSON Header (32,280 B)</text>
+              <text x="284" y="67" text-anchor="middle" font-size="9.8" fill="#1e40af">{"name": {dtype, shape, data_offsets}}</text>
+
+              <rect x="424" y="24" width="440" height="62" rx="8" fill="#dcfce7" stroke="#059669" stroke-width="1.8"/>
+              <text x="644" y="48" text-anchor="middle" font-size="11.5" font-weight="700" fill="#064e3b">Raw Contiguous Tensor Bytes (~942 MB for Qwen2.5-0.5B)</text>
+              <text x="644" y="67" text-anchor="middle" font-size="10" fill="#065f46">embed_tokens │ layers.0.* │ layers.1.* │ … │ layers.23.* (lazy mmap slice)</text>
+
+              <text x="440" y="106" text-anchor="middle" font-size="10.2" fill="#475569">No Python pickle bytecode → zero arbitrary code execution risk + instant byte-offset inspection (~3 ms).</text>
+            </svg>
+          </div>
+
+          <div class="arch-figure">
+            <div class="arch-figure-title">2. Why Smaller Weights Are Only Faster With Fused Kernels (Unpack Overhead)</div>
+            <svg viewBox="0 0 880 135" role="img" aria-label="Weight quantization compute path comparison">
+              <defs>
+                <marker id="arr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
+                </marker>
+              </defs>
+              <!-- Row 1: naive unpack (bitsandbytes) -->
+              <text x="20" y="34" font-size="11" font-weight="700" fill="#b91c1c">bitsandbytes (memory-first):</text>
+              <rect x="210" y="14" width="145" height="36" rx="7" fill="#fee2e2" stroke="#dc2626" stroke-width="1.5"/>
+              <text x="282" y="36" text-anchor="middle" font-size="10.5" font-weight="700" fill="#7f1d1d">INT8 / NF4 Weights</text>
+              <line x1="355" y1="32" x2="387" y2="32" stroke="#475569" stroke-width="1.6" marker-end="url(#arr3)"/>
+              <rect x="390" y="14" width="170" height="36" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+              <text x="475" y="36" text-anchor="middle" font-size="10.5" font-weight="700" fill="#78350f">Separate Unpack → FP16</text>
+              <line x1="560" y1="32" x2="592" y2="32" stroke="#475569" stroke-width="1.6" marker-end="url(#arr3)"/>
+              <rect x="595" y="14" width="135" height="36" rx="7" fill="#e2e8f0" stroke="#475569" stroke-width="1.5"/>
+              <text x="662" y="36" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e293b">FP16 MatMul</text>
+              <text x="802" y="36" text-anchor="middle" font-size="10.2" font-weight="700" fill="#b91c1c">Slower on T4</text>
+
+              <!-- Row 2: fused kernel (Marlin / AWQ) -->
+              <text x="20" y="96" font-size="11" font-weight="700" fill="#047857">Fused Kernel (Marlin / TRT):</text>
+              <rect x="210" y="76" width="145" height="36" rx="7" fill="#dcfce7" stroke="#059669" stroke-width="1.5"/>
+              <text x="282" y="98" text-anchor="middle" font-size="10.5" font-weight="700" fill="#064e3b">4-bit Packed Weights</text>
+              <line x1="355" y1="94" x2="387" y2="94" stroke="#475569" stroke-width="1.6" marker-end="url(#arr3)"/>
+              <rect x="390" y="76" width="340" height="36" rx="7" fill="#bbf7d0" stroke="#059669" stroke-width="1.8"/>
+              <text x="560" y="98" text-anchor="middle" font-size="10.5" font-weight="700" fill="#064e3b">Single Fused Kernel: Dequant in SRAM Registers + Tensor Core GEMM</text>
+              <text x="802" y="98" text-anchor="middle" font-size="10.2" font-weight="700" fill="#047857">Faster + Smaller</text>
+            </svg>
+            <div class="arch-caption">
+              In Notebook 03 on a T4, <code>weights_mb</code> drops from <strong>942 MB</strong> (FP16) to <strong>601 MB</strong> (INT8) and <strong>430 MB</strong> (true NF4), while speed drops from <strong>38.7 tok/s</strong> to <strong>8.6 / 22.7 tok/s</strong> because <code>bitsandbytes</code> takes the top path. Production serving engines use fused kernels (bottom path) to turn fewer bytes into real speedup.
+            </div>
+          </div>
+        </section>
+
       </article>
     </main>
     <aside id="mk-toc" class="mk-toc"></aside>

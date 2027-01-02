@@ -216,6 +216,75 @@
         </div>
 
         <div id="mk-pager" class="mk-pager"></div>
+
+        <!-- ARCH-DIAGRAM:04 -->
+        <section class="card" id="architecture-diagrams">
+          <h2>Visual Architecture: Tiled Attention &amp; GQA Head Sharing</h2>
+          <p>
+            Both <strong>GQA</strong> and <strong>tiled fused attention</strong> attack the exact same bottleneck — GPU memory traffic —
+            from two angles: GQA shrinks how many Key/Value heads you <em>store</em>, while tiled attention avoids writing the
+            huge <code>N × N</code> score matrix to VRAM at all.
+          </p>
+
+          <div class="analogy-card">
+            <div class="analogy-label">Think of it like… Sticky notes, a shared whiteboard, and a small desk</div>
+            <p>The <strong>KV cache</strong> is keeping sticky notes on every page you already read instead of re-reading the book from page 1 for every word. <strong>GQA</strong> lets 7 readers share one whiteboard instead of each buying their own. <strong>Tiled fused attention</strong> is doing a giant jigsaw puzzle in small trays on your fast desk (<strong>SRAM</strong>) without ever spreading the whole <code>N × N</code> mess across the warehouse floor (<strong>VRAM</strong>). And <strong>speculative decoding</strong> is letting a fast intern guess 5 words at a time while the expert checks all 5 in one glance.</p>
+          </div>
+
+          <div class="arch-figure">
+            <div class="arch-figure-title">1. Naive Attention O(N²) VRAM vs. Tiled Fused Attention O(N) (Memory-Efficient on T4 / FlashAttention on A100+)</div>
+            <svg viewBox="0 0 880 190" role="img" aria-label="Naive vs tiled fused attention memory architecture">
+              <defs>
+                <marker id="arr4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
+                </marker>
+              </defs>
+              <!-- Left: Naive -->
+              <rect x="14" y="14" width="410" height="162" rx="12" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
+              <text x="219" y="36" text-anchor="middle" font-size="12" font-weight="700" fill="#7f1d1d">Naive Attention — Materializes N × N in VRAM</text>
+              <rect x="30" y="54" width="66" height="44" rx="7" fill="#fff" stroke="#dc2626" stroke-width="1.4"/>
+              <text x="63" y="80" text-anchor="middle" font-size="11" font-weight="700" fill="#7f1d1d">Q, K, V</text>
+              <line x1="96" y1="76" x2="122" y2="76" stroke="#475569" stroke-width="1.6" marker-end="url(#arr4)"/>
+              <rect x="125" y="54" width="96" height="44" rx="7" fill="#fee2e2" stroke="#dc2626" stroke-width="1.6"/>
+              <text x="173" y="74" text-anchor="middle" font-size="10.5" font-weight="700" fill="#7f1d1d">Write S [N×N]</text>
+              <text x="173" y="88" text-anchor="middle" font-size="9.2" fill="#991b1b">to slow VRAM</text>
+              <line x1="221" y1="76" x2="245" y2="76" stroke="#475569" stroke-width="1.6" marker-end="url(#arr4)"/>
+              <rect x="248" y="54" width="94" height="44" rx="7" fill="#fee2e2" stroke="#dc2626" stroke-width="1.6"/>
+              <text x="295" y="74" text-anchor="middle" font-size="10.5" font-weight="700" fill="#7f1d1d">Write P [N×N]</text>
+              <text x="295" y="88" text-anchor="middle" font-size="9.2" fill="#991b1b">softmax in VRAM</text>
+              <line x1="342" y1="76" x2="362" y2="76" stroke="#475569" stroke-width="1.6" marker-end="url(#arr4)"/>
+              <rect x="365" y="54" width="44" height="44" rx="7" fill="#fff" stroke="#dc2626" stroke-width="1.4"/>
+              <text x="387" y="80" text-anchor="middle" font-size="11" font-weight="700" fill="#7f1d1d">O</text>
+              <text x="219" y="132" text-anchor="middle" font-size="10.8" font-weight="700" fill="#991b1b">At N=4096 (T4 measured): 1,032 MB extra VRAM • 25.8 ms</text>
+              <text x="219" y="152" text-anchor="middle" font-size="9.8" fill="#7f1d1d">Memory grows 4× every time sequence length doubles!</text>
+
+              <!-- Right: Fused Tiled -->
+              <rect x="456" y="14" width="410" height="162" rx="12" fill="#f0fdf4" stroke="#059669" stroke-width="1.6"/>
+              <text x="661" y="36" text-anchor="middle" font-size="12" font-weight="700" fill="#064e3b">Fused Tiled Attention — Online Softmax in SRAM</text>
+              <rect x="474" y="54" width="66" height="44" rx="7" fill="#fff" stroke="#059669" stroke-width="1.4"/>
+              <text x="507" y="80" text-anchor="middle" font-size="11" font-weight="700" fill="#064e3b">Q, K, V</text>
+              <line x1="540" y1="76" x2="566" y2="76" stroke="#475569" stroke-width="1.6" marker-end="url(#arr4)"/>
+              <rect x="569" y="48" width="212" height="58" rx="9" fill="#bbf7d0" stroke="#059669" stroke-width="2"/>
+              <text x="675" y="70" text-anchor="middle" font-size="11" font-weight="700" fill="#064e3b">Fast On-Chip SRAM Tile Loop</text>
+              <text x="675" y="86" text-anchor="middle" font-size="9.5" fill="#065f46">QKᵀ tile → online softmax → ×V → accumulate</text>
+              <text x="675" y="99" text-anchor="middle" font-size="9.1" fill="#166534">Never writes N×N back to VRAM!</text>
+              <line x1="781" y1="76" x2="804" y2="76" stroke="#475569" stroke-width="1.6" marker-end="url(#arr4)"/>
+              <rect x="807" y="54" width="44" height="44" rx="7" fill="#fff" stroke="#059669" stroke-width="1.4"/>
+              <text x="829" y="80" text-anchor="middle" font-size="11" font-weight="700" fill="#064e3b">O</text>
+              <text x="661" y="132" text-anchor="middle" font-size="10.8" font-weight="700" fill="#047857">At N=4096 (T4 measured): 8 MB extra VRAM (129× less) • 2.2 ms</text>
+              <text x="661" y="152" text-anchor="middle" font-size="9.8" fill="#065f46">Memory grows only 2× when N doubles. Exact same math!</text>
+            </svg>
+          </div>
+          <div class="admonition tip">
+            <div class="admonition-title">Hardware honesty check (T4 vs. A100/H100)</div>
+            <p>
+              FlashAttention-2 requires <strong>Ampere (<code>sm_80</code>) or newer</strong>. On a Colab <strong>Tesla T4 (Turing, <code>sm_75</code>)</strong>,
+              PyTorch's <code>F.scaled_dot_product_attention</code> automatically runs <strong>Memory-Efficient Attention</strong> — a tiled fused kernel
+              with the same <em>O(N)</em> memory advantage.
+            </p>
+          </div>
+        </section>
+
       </article>
     </main>
     <aside id="mk-toc" class="mk-toc"></aside>

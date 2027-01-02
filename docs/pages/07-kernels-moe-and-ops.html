@@ -280,6 +280,110 @@ python src/hardware_interconnect_lab.py --payload-mib 64</pre>
         </div>
 
         <div id="mk-pager" class="mk-pager"></div>
+
+        <!-- ARCH-DIAGRAM:07 -->
+        <section class="card" id="architecture-diagrams">
+          <h2>Visual Architecture: Kernel Fusion (Triton) &amp; Sparse MoE Routing</h2>
+          <p>
+            Beyond the serving engine, the final performance gains come from cutting <strong>memory round-trips inside each GPU kernel</strong>
+            (kernel fusion) and deciding how parameters are <strong>routed or split across GPUs</strong> (MoE and TP/PP/DP).
+          </p>
+
+          <div class="analogy-card">
+            <div class="analogy-label">Think of it like… One-stop workshop &amp; a hospital of specialists</div>
+            <p><strong>Kernel fusion (Triton)</strong> is shaping, sanding, and painting a wooden chair on <em>one workbench</em> instead of shipping it back and forth across town 5 times — that single trip cut RMSNorm from <code>1.744 ms</code> to <code>0.219 ms</code> (<strong>7.96× faster</strong>)! <strong>Sparse MoE</strong> is a hospital with 8 specialists where each patient sees only 2: the consultation is fast (low active FLOPs), yet the hospital still has to pay for all 8 offices (<strong>full VRAM footprint</strong>).</p>
+          </div>
+
+          <div class="arch-figure">
+            <div class="arch-figure-title">1. Unfused PyTorch RMSNorm vs. Fused Triton Kernel (7.96× Faster on T4)</div>
+            <svg viewBox="0 0 880 142" role="img" aria-label="Unfused PyTorch vs fused Triton RMSNorm kernel memory traffic">
+              <defs>
+                <marker id="arr7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
+                </marker>
+              </defs>
+              <!-- Row 1: Unfused -->
+              <text x="16" y="37" font-size="11" font-weight="700" fill="#b91c1c">Unfused PyTorch (5 launches):</text>
+              <rect x="218" y="16" width="84" height="36" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1.3"/>
+              <text x="260" y="38" text-anchor="middle" font-size="10.2" font-weight="700" fill="#7f1d1d">pow(2)</text>
+              <line x1="302" y1="34" x2="320" y2="34" stroke="#475569" stroke-width="1.4" marker-end="url(#arr7)"/>
+              <rect x="322" y="16" width="84" height="36" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1.3"/>
+              <text x="364" y="38" text-anchor="middle" font-size="10.2" font-weight="700" fill="#7f1d1d">mean()</text>
+              <line x1="406" y1="34" x2="424" y2="34" stroke="#475569" stroke-width="1.4" marker-end="url(#arr7)"/>
+              <rect x="426" y="16" width="84" height="36" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1.3"/>
+              <text x="468" y="38" text-anchor="middle" font-size="10.2" font-weight="700" fill="#7f1d1d">rsqrt()</text>
+              <line x1="510" y1="34" x2="528" y2="34" stroke="#475569" stroke-width="1.4" marker-end="url(#arr7)"/>
+              <rect x="530" y="16" width="84" height="36" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1.3"/>
+              <text x="572" y="38" text-anchor="middle" font-size="10.2" font-weight="700" fill="#7f1d1d">× x</text>
+              <line x1="614" y1="34" x2="632" y2="34" stroke="#475569" stroke-width="1.4" marker-end="url(#arr7)"/>
+              <rect x="634" y="16" width="84" height="36" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1.3"/>
+              <text x="676" y="38" text-anchor="middle" font-size="10.2" font-weight="700" fill="#7f1d1d">× weight</text>
+              <text x="802" y="38" text-anchor="middle" font-size="10.8" font-weight="700" fill="#b91c1c">1.744 ms</text>
+
+              <!-- Row 2: Fused -->
+              <text x="16" y="102" font-size="11" font-weight="700" fill="#047857">Fused Triton (1 launch):</text>
+              <rect x="218" y="76" width="110" height="44" rx="7" fill="#dbeafe" stroke="#2563eb" stroke-width="1.4"/>
+              <text x="273" y="96" text-anchor="middle" font-size="10" font-weight="700" fill="#1e3a8a">1 Read (x, w)</text>
+              <text x="273" y="110" text-anchor="middle" font-size="9" fill="#1e40af">VRAM → SRAM</text>
+              <line x1="328" y1="98" x2="348" y2="98" stroke="#475569" stroke-width="1.6" marker-end="url(#arr7)"/>
+              <rect x="350" y="76" width="234" height="44" rx="7" fill="#bbf7d0" stroke="#059669" stroke-width="1.9"/>
+              <text x="467" y="96" text-anchor="middle" font-size="10.5" font-weight="700" fill="#064e3b">pow → mean → rsqrt → mul → mul</text>
+              <text x="467" y="110" text-anchor="middle" font-size="9.2" fill="#065f46">stays in registers (no VRAM writes)</text>
+              <line x1="584" y1="98" x2="604" y2="98" stroke="#475569" stroke-width="1.6" marker-end="url(#arr7)"/>
+              <rect x="606" y="76" width="112" height="44" rx="7" fill="#dbeafe" stroke="#2563eb" stroke-width="1.4"/>
+              <text x="662" y="96" text-anchor="middle" font-size="10" font-weight="700" fill="#1e3a8a">1 Write (y)</text>
+              <text x="662" y="110" text-anchor="middle" font-size="9" fill="#1e40af">SRAM → VRAM</text>
+              <text x="802" y="102" text-anchor="middle" font-size="10.8" font-weight="700" fill="#047857">0.219 ms (7.96×)</text>
+            </svg>
+          </div>
+
+          <div class="arch-figure">
+            <div class="arch-figure-title">2. Sparse Mixture-of-Experts (MoE) — The Memory-vs-Compute Trap</div>
+            <svg viewBox="0 0 880 155" role="img" aria-label="Sparse MoE top-k routing diagram">
+              <defs>
+                <marker id="arr7g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill="#059669"/>
+                </marker>
+              </defs>
+              <rect x="18" y="50" width="110" height="52" rx="9" fill="#dbeafe" stroke="#2563eb" stroke-width="1.7"/>
+              <text x="73" y="74" text-anchor="middle" font-size="11.2" font-weight="700" fill="#1e3a8a">Token Vector</text>
+              <text x="73" y="90" text-anchor="middle" font-size="9.5" fill="#1e40af">x [hidden]</text>
+
+              <rect x="166" y="50" width="136" height="52" rx="9" fill="#fef3c7" stroke="#d97706" stroke-width="1.7"/>
+              <text x="234" y="74" text-anchor="middle" font-size="11.2" font-weight="700" fill="#78350f">Top-2 Router</text>
+              <text x="234" y="90" text-anchor="middle" font-size="9.5" fill="#92400e">softmax(gate(x))</text>
+
+              <!-- Experts -->
+              <rect x="364" y="14" width="132" height="30" rx="6" fill="#dcfce7" stroke="#059669" stroke-width="1.8"/>
+              <text x="430" y="33" text-anchor="middle" font-size="10.2" font-weight="700" fill="#064e3b">Expert 0 (ACTIVE)</text>
+              <rect x="364" y="50" width="132" height="30" rx="6" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.2"/>
+              <text x="430" y="69" text-anchor="middle" font-size="10" fill="#64748b">Expert 1 (idle in VRAM)</text>
+              <rect x="364" y="86" width="132" height="30" rx="6" fill="#dcfce7" stroke="#059669" stroke-width="1.8"/>
+              <text x="430" y="105" text-anchor="middle" font-size="10.2" font-weight="700" fill="#064e3b">Expert 2 (ACTIVE)</text>
+              <rect x="364" y="120" width="132" height="24" rx="6" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.2"/>
+              <text x="430" y="136" text-anchor="middle" font-size="9.5" fill="#64748b">… Experts 3–7 in VRAM</text>
+
+              <rect x="556" y="50" width="144" height="52" rx="9" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.7"/>
+              <text x="628" y="74" text-anchor="middle" font-size="11" font-weight="700" fill="#4c1d95">Weighted Sum</text>
+              <text x="628" y="90" text-anchor="middle" font-size="9.4" fill="#5b21b6">w₀·E₀(x) + w₂·E₂(x)</text>
+
+              <rect x="734" y="50" width="128" height="52" rx="9" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.7"/>
+              <text x="798" y="74" text-anchor="middle" font-size="11" font-weight="700" fill="#14532d">Output Token</text>
+              <text x="798" y="90" text-anchor="middle" font-size="9.4" fill="#166534">Fast FLOPs, Full VRAM</text>
+
+              <line x1="128" y1="76" x2="164" y2="76" stroke="#475569" stroke-width="1.8" marker-end="url(#arr7g)"/>
+              <line x1="302" y1="68" x2="362" y2="29" stroke="#059669" stroke-width="1.8" marker-end="url(#arr7g)"/>
+              <line x1="302" y1="84" x2="362" y2="101" stroke="#059669" stroke-width="1.8" marker-end="url(#arr7g)"/>
+              <line x1="496" y1="29" x2="554" y2="66" stroke="#059669" stroke-width="1.8" marker-end="url(#arr7g)"/>
+              <line x1="496" y1="101" x2="554" y2="86" stroke="#059669" stroke-width="1.8" marker-end="url(#arr7g)"/>
+              <line x1="700" y1="76" x2="732" y2="76" stroke="#475569" stroke-width="1.8" marker-end="url(#arr7g)"/>
+            </svg>
+            <div class="arch-caption">
+              <strong>Why MoE needs lots of GPUs despite fast per-token compute:</strong> Mixtral-8x7B computes only <strong>12.9B active params</strong> per token, yet <strong>all 46.7B total params</strong> must stay loaded in GPU memory simultaneously. Uneven routing (e.g., 1.10×–2× busiest expert) creates straggler GPUs during <code>All-to-All</code> collectives in Expert Parallelism.
+            </div>
+          </div>
+        </section>
+
       </article>
     </main>
     <aside id="mk-toc" class="mk-toc"></aside>

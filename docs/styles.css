@@ -708,14 +708,15 @@ details.deep-dive[open] summary {
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 1rem;
-  overflow-x: auto;
+  overflow: hidden;
   margin: 1rem 0;
 }
 
 .svg-diagram-wrap svg {
   width: 100%;
+  max-width: 100%;
   height: auto;
-  min-width: 600px;
+  min-width: 0;
   display: block;
 }
 
